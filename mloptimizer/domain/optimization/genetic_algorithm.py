@@ -92,9 +92,15 @@ class GeneticAlgorithm:
         random.seed(seed)
         np.random.seed(seed)
         self.populations = []
+        # Una sola instancia: crear una por individuo era costoso (y re-sembraba el RNG)
+        self.individual_utils = IndividualUtils(hyperparam_space=self.hyperparam_space, mlopt_seed=self.seed)
+        self._df_rows = []
+        self._df_pops_done = 0
 
         # Toolbox setup (from DeapOptimizer)
         self.toolbox = base.Toolbox()
+        # Caché de fitness: tuple(genoma) -> fitness. La evaluación es determinista (random_state=seed),
+        # así que un genoma repetido no se vuelve a entrenar.
         self.eval_dict = {}
         self.logbook = None
         self.stats = None
@@ -162,9 +168,7 @@ class GeneticAlgorithm:
                 print("joblib not available, falling back to sequential execution")
                 self.use_parallel = False
 
-        self.toolbox.register("individual",
-                              IndividualUtils(hyperparam_space=self.hyperparam_space,
-                                              mlopt_seed=self.seed).init_individual,creator.Individual)
+        self.toolbox.register("individual", self.individual_utils.init_individual, creator.Individual)
         self.toolbox.register("population", tools.initRepeat, list, self.toolbox.individual)
         self.toolbox.register("evaluate", self.evaluator.evaluate_individual)
         self.toolbox.register("clone", copy.deepcopy)
@@ -199,9 +203,15 @@ class GeneticAlgorithm:
         include_default : bool, optional
             If True, include an individual representing sklearn defaults
         """
+        # Sembrar al inicio de cada ejecución: con la misma semilla, cada run es reproducible
+        # aunque otro GA haya consumido el RNG global entre la construcción y la ejecución.
+        # shortcut: los operadores de DEAP usan el RNG global; pasar a un RNG local requiere operadores propios (Fase 3/4).
+        random.seed(self.seed)
+        np.random.seed(self.seed)
+
         # Create initial individuals from user-provided params and/or defaults
         seed_individuals = []
-        individual_utils = IndividualUtils(hyperparam_space=self.hyperparam_space, mlopt_seed=self.seed)
+        individual_utils = self.individual_utils
 
         # Add default individual if requested
         if include_default and self.estimator_class is not None:
@@ -336,20 +346,12 @@ class GeneticAlgorithm:
         no_improve = 0
 
         # Evaluate the initial population first (generation 0)
-        invalid_ind = [ind for ind in population if not ind.fitness.valid]
-        fitnesses = toolbox.map(toolbox.evaluate, invalid_ind)
-        c = 1
         self.tracker.start_progress_file(0)
-        for ind, fit in zip(invalid_ind, fitnesses):
-            ind.fitness.values = fit
-            ind_formatted = IndividualUtils(hyperparam_space=self.hyperparam_space,
-                                            mlopt_seed=self.seed).individual2dict(ind)
-            self.tracker.append_progress_file(0, ngen, c, len(invalid_ind), ind_formatted, fit)
-            c += 1
+        nevals = self._evaluate_invalid(population, toolbox, 0, ngen)
 
         halloffame.update(population)
         record = stats.compile(population) if stats else {}
-        logbook.record(gen=0, nevals=len(invalid_ind), **record)
+        logbook.record(gen=0, nevals=nevals, **record)
 
         # Log generation 0 metrics to MLflow (Phase 1 improvement)
         if self.tracker:
@@ -377,19 +379,11 @@ class GeneticAlgorithm:
             population = elites + offspring
 
             # Evaluate individuals with invalid fitness
-            invalid_ind = [ind for ind in population if not ind.fitness.valid]
-            fitnesses = toolbox.map(toolbox.evaluate, invalid_ind)
-            c = 1
-            for ind, fit in zip(invalid_ind, fitnesses):
-                ind.fitness.values = fit
-                ind_formatted = IndividualUtils(hyperparam_space=self.hyperparam_space,
-                                                mlopt_seed=self.seed).individual2dict(ind)
-                self.tracker.append_progress_file(gen, ngen, c, len(invalid_ind), ind_formatted, fit)
-                c += 1
+            nevals = self._evaluate_invalid(population, toolbox, gen, ngen)
 
             halloffame.update(population)
             record = stats.compile(population) if stats else {}
-            logbook.record(gen=gen, nevals=len(invalid_ind), **record)
+            logbook.record(gen=gen, nevals=nevals, **record)
 
             # Log generation metrics to MLflow (Phase 1 improvement)
             if self.tracker:
@@ -402,14 +396,21 @@ class GeneticAlgorithm:
                           rndstate=self.seed)
                 cp_file = os.path.join(checkpoint_path, "cp_gen_{}.pkl".format(gen))
                 joblib.dump(cp, cp_file)
-            self.tracker.write_population_file(self.population_2_df())
+            if not self.tracker.disable_file_output:
+                self.tracker.write_population_file(self.population_2_df())
             self.tracker.write_logbook_file(logbook)
             self.tracker.log_clfs([], gen, [])
 
-            # Early stopping logic
-            gen_best_fitness = max([ind.fitness.values[0] for ind in population])
+            # Early stopping logic (respeta la dirección: los regresores minimizan)
+            gen_fits = [ind.fitness.values[0] for ind in population]
+            if self.maximize:
+                gen_best_fitness = max(gen_fits)
+                improved = best_fitness is None or gen_best_fitness > best_fitness + min_delta
+            else:
+                gen_best_fitness = min(gen_fits)
+                improved = best_fitness is None or gen_best_fitness < best_fitness - min_delta
 
-            if best_fitness is None or gen_best_fitness > best_fitness + min_delta:
+            if improved:
                 best_fitness = gen_best_fitness
                 no_improve = 0
             else:
@@ -432,19 +433,45 @@ class GeneticAlgorithm:
 
         return population, logbook, halloffame
 
+    def _evaluate_invalid(self, population, toolbox, gen, ngen):
+        """
+        Evaluate the individuals without a valid fitness, reusing the fitness cache for
+        genomes already seen. Each distinct new genome is evaluated once.
+
+        Returns
+        -------
+        int
+            Number of real evaluations (new genomes).
+        """
+        invalid_ind = [ind for ind in population if not ind.fitness.valid]
+        pending = {}
+        for ind in invalid_ind:
+            key = tuple(ind)
+            if key not in self.eval_dict:
+                pending.setdefault(key, ind)
+        fitnesses = toolbox.map(toolbox.evaluate, list(pending.values()))
+        self.eval_dict.update(zip(pending.keys(), fitnesses))
+
+        for c, ind in enumerate(invalid_ind, start=1):
+            fit = self.eval_dict[tuple(ind)]
+            ind.fitness.values = fit
+            self.tracker.append_progress_file(gen, ngen, c, len(invalid_ind),
+                                              self.individual_utils.individual2dict(ind), fit)
+        return len(pending)
+
     def population_2_df(self):
         """
         Convert the population to a pandas dataframe (from GeneticAlgorithmRunner)
         """
-        data = []
-        n = 0
-        for p in self.populations:
-            for i in p:
-                i_hyperparams = IndividualUtils(hyperparam_space=self.hyperparam_space,
-                                                mlopt_seed=self.seed).individual2dict(i[0])
-                i_hyperparams['fitness'] = i[1].values[0]
-                i_hyperparams['population'] = n
-                data.append(i_hyperparams)
-            n += 1
-
-        return pd.DataFrame(data)
+        # Incremental: las poblaciones registradas no cambian, solo se convierten las nuevas.
+        # Antes se reconstruía toda la historia en cada generación (coste O(G^2)).
+        if self._df_pops_done > len(self.populations):
+            self._df_rows, self._df_pops_done = [], 0
+        for n in range(self._df_pops_done, len(self.populations)):
+            for ind, fit in self.populations[n]:
+                row = self.individual_utils.individual2dict(ind)
+                row['fitness'] = fit.values[0]
+                row['population'] = n
+                self._df_rows.append(row)
+        self._df_pops_done = len(self.populations)
+        return pd.DataFrame(self._df_rows)

@@ -96,9 +96,11 @@ class Evaluator:
         metrics : dict
             Dictionary of the form {"metric_name": metric_value}
         """
-        import inspect
-        sig = inspect.signature(self.eval_function)
-        param_names = list(sig.parameters)
+        # inspect.signature es caro; se cachea por función (eval_function puede reasignarse)
+        if getattr(self, "_sig_cache", (None,))[0] is not self.eval_function:
+            import inspect
+            self._sig_cache = (self.eval_function, list(inspect.signature(self.eval_function).parameters))
+        param_names = self._sig_cache[1]
 
         # Match old-style: features, labels, clf, metrics
         if param_names[:4] == ["features", "labels", "clf", "metrics"]:
