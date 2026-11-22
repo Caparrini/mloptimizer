@@ -19,7 +19,8 @@ class OptimizerService:
                  early_stopping: bool = False,
                  patience: int = 5, min_delta: float = 0.01,
                  initial_params: list = None, include_default: bool = False,
-                 n_jobs: int = None, parallel_granularity: str = "auto"):
+                 n_jobs: int = None, parallel_granularity: str = "auto",
+                 algorithm="ga", algorithm_params: dict = None, async_eval: bool = False):
         """
         Initialize the OptimizerService.
 
@@ -55,10 +56,19 @@ class OptimizerService:
             Number of worker processes for evaluation (joblib conventions, -1 = all CPUs).
         parallel_granularity : {"auto", "fold", "individual"}, optional (default="auto")
             Parallel task unit.
+        algorithm : str, SearchAlgorithm subclass or instance, optional (default="ga")
+            Search algorithm ("ga" = original generational GA).
+        algorithm_params : dict, optional (default=None)
+            Keyword arguments for the algorithm class.
+        async_eval : bool, optional (default=False)
+            Asynchronous (steady-state) evaluation; needs an algorithm with ``supports_async``.
         """
         self.estimator_class = estimator_class
         self.n_jobs = n_jobs
         self.parallel_granularity = parallel_granularity
+        self.algorithm = algorithm
+        self.algorithm_params = algorithm_params
+        self.async_eval = async_eval
         self.hyperparam_space = hyperparam_space
         self.genetic_params = genetic_params
         self.eval_function = eval_function
@@ -125,7 +135,10 @@ class OptimizerService:
             initial_params=self.initial_params,
             include_default=self.include_default,
             n_jobs=self.n_jobs,
-            parallel_granularity=self.parallel_granularity
+            parallel_granularity=self.parallel_granularity,
+            algorithm=self.algorithm,
+            algorithm_params=self.algorithm_params,
+            async_eval=self.async_eval
         )
 
         # Run the genetic algorithm-based optimization and return the best model

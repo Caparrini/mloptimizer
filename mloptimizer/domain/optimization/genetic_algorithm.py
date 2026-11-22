@@ -2,6 +2,8 @@ import logging
 import random
 import os
 import copy
+from concurrent.futures import FIRST_COMPLETED, wait
+
 import joblib
 import numpy as np
 import pandas as pd
@@ -219,21 +221,7 @@ class GeneticAlgorithm:
         np.random.seed(self.seed)
 
         # Create initial individuals from user-provided params and/or defaults
-        seed_individuals = []
-        individual_utils = self.individual_utils
-
-        # Add default individual if requested
-        if include_default and self.estimator_class is not None:
-            default_ind = individual_utils.get_default_individual(
-                self.estimator_class, pcls=creator.Individual
-            )
-            seed_individuals.append(default_ind)
-
-        # Add user-provided initial params
-        if initial_params:
-            for params in initial_params:
-                ind = individual_utils.params_to_individual(params, pcls=creator.Individual)
-                seed_individuals.append(ind)
+        seed_individuals = self._seed_individuals(initial_params, include_default)
 
         # Create remaining random individuals
         n_random = max(0, population_size - len(seed_individuals))
@@ -256,6 +244,159 @@ class GeneticAlgorithm:
         self.toolbox.decorate("mutate", hist.decorator)
         hist.update(pop)
         return hof, pop
+
+    def _seed_individuals(self, initial_params=None, include_default=False):
+        """Individuals that must be in the initial population (sklearn defaults and/or user params)."""
+        seed_individuals = []
+        if include_default and self.estimator_class is not None:
+            seed_individuals.append(self.individual_utils.get_default_individual(
+                self.estimator_class, pcls=creator.Individual))
+        for params in initial_params or []:
+            seed_individuals.append(self.individual_utils.params_to_individual(params, pcls=creator.Individual))
+        return seed_individuals
+
+    def _best_of(self, population):
+        fits = [ind.fitness.values[0] for ind in population]
+        return max(fits) if self.maximize else min(fits)
+
+    def _is_improvement(self, value, best, min_delta):
+        # Respeta la dirección: los regresores minimizan
+        if best is None:
+            return True
+        return value > best + min_delta if self.maximize else value < best - min_delta
+
+    def _log_early_stop(self, gen, ngen, best_fitness, no_improve, patience):
+        logger.info("=" * 70)
+        logger.info(f"⚠️  Early Stopping Triggered")
+        logger.info(f"  Generation: {gen}/{ngen}")
+        logger.info(f"  Best fitness: {best_fitness:.6f}")
+        logger.info(f"  No improvement for {no_improve} generations (patience={patience})")
+        logger.info(f"  Stopping optimization early to avoid wasted evaluations")
+        logger.info("=" * 70)
+
+    def ask_tell_run(self, algorithm, population_size: int, n_generations: int, n_elites: int = 10,
+                     early_stopping: bool = False, patience: int = 10, min_delta: float = 0.01,
+                     initial_params: list = None, include_default: bool = False, async_eval: bool = False):
+        """
+        Run an ask/tell :class:`~mloptimizer.domain.optimization.algorithms.SearchAlgorithm`.
+
+        Each generation asks the algorithm for ``population_size`` genomes, evaluates them
+        (fitness cache + parallel engine) and tells it the results. With ``async_eval=True``
+        (only for algorithms with ``supports_async``) there is no generation barrier: a new
+        genome is requested as soon as any evaluation finishes, and each block of
+        ``population_size`` results is recorded as one "generation" in the logbook.
+        The total budget is ``population_size * (n_generations + 1)`` genomes in both modes.
+
+        Returns
+        -------
+        population, logbook, halloffame
+            The last generation (or block of results), the logbook and the hall of fame.
+        """
+        if async_eval and not algorithm.supports_async:
+            raise ValueError(f"async_eval=True requires an algorithm with supports_async=True "
+                             f"(e.g. 'steady_state'), got {type(algorithm).__name__}")
+        random.seed(self.seed)
+        np.random.seed(self.seed)
+        bounds = [(hp.min_value, hp.max_value) for hp in self.hyperparam_space.evolvable_hyperparams.values()]
+        algorithm.setup(bounds, maximize=self.maximize, seed=self.seed, population_size=population_size,
+                        initial_genomes=[list(i) for i in self._seed_individuals(initial_params, include_default)])
+
+        hof = tools.HallOfFame(n_elites)
+        logbook = tools.Logbook()
+        logbook.header = ['gen', 'nevals'] + self.stats.fields
+        state = {"best": None, "no_improve": 0, "last": []}
+
+        def record(gen, population, nevals):
+            """Register one generation; return True if early stopping triggers."""
+            hof.update(population)
+            rec = self.stats.compile(population)
+            logbook.record(gen=gen, nevals=nevals, **rec)
+            self.tracker.log_generation_metrics(gen, rec)
+            self.populations.append([[ind, ind.fitness] for ind in population])
+            if not self.tracker.disable_file_output:
+                self.tracker.write_population_file(self.population_2_df())
+            self.tracker.write_logbook_file(logbook)
+            state["last"] = population
+            value = self._best_of(population)
+            if self._is_improvement(value, state["best"], min_delta):
+                state.update(best=value, no_improve=0)
+            else:
+                state["no_improve"] += 1
+            if early_stopping and gen > 0 and state["no_improve"] >= patience:
+                self._log_early_stop(gen, n_generations, state["best"], state["no_improve"], patience)
+                self.stopped_early_ = True
+                self.generations_run_ = gen
+                return True
+            return False
+
+        try:
+            if async_eval:
+                self._async_loop(algorithm, population_size, n_generations, record)
+            else:
+                for gen in range(n_generations + 1):
+                    self.tracker.start_progress_file(gen)
+                    population = [creator.Individual(g) for g in algorithm.ask(population_size)]
+                    nevals = self._evaluate_invalid(population, self.toolbox, gen, n_generations)
+                    algorithm.tell([list(ind) for ind in population], [ind.fitness.values[0] for ind in population])
+                    if record(gen, population, nevals):
+                        break
+        finally:
+            self.engine.close()
+
+        if not self.stopped_early_:
+            self.generations_run_ = n_generations
+        self.logbook = logbook
+        self._log_and_visualize_results(logbook)
+        return state["last"], logbook, hof
+
+    def _async_loop(self, algorithm, population_size, n_generations, record):
+        """Steady-state evaluation: keep every worker busy, no generation barrier."""
+        budget = population_size * (n_generations + 1)
+        capacity = self.engine.n_workers
+        pending = {}  # id(ind) -> (ind, futures)
+        chunk, chunk_nevals, gen, launched, stop = [], 0, 0, 0, False
+
+        def finish(ind, fit, new_eval):
+            nonlocal chunk, chunk_nevals, gen, stop
+            ind.fitness.values = fit
+            algorithm.tell([list(ind)], [fit[0]])
+            chunk.append(ind)
+            chunk_nevals += new_eval
+            self.tracker.append_progress_file(gen, n_generations, len(chunk), population_size,
+                                              self.individual_utils.individual2dict(ind), fit)
+            if len(chunk) == population_size:
+                stop = record(gen, chunk, chunk_nevals)
+                chunk, chunk_nevals, gen = [], 0, gen + 1
+                if not stop and gen <= n_generations:
+                    self.tracker.start_progress_file(gen)
+
+        self.tracker.start_progress_file(0)
+        try:
+            while not stop and (launched < budget or pending):
+                while not stop and launched < budget and len(pending) < capacity:
+                    ind = creator.Individual(algorithm.ask(1)[0])
+                    launched += 1
+                    if tuple(ind) in self.eval_dict:
+                        finish(ind, self.eval_dict[tuple(ind)], 0)
+                    else:
+                        pending[id(ind)] = (ind, self.engine.submit(ind))
+                if not pending:
+                    continue
+                wait([f for _, futures in pending.values() for f in futures], return_when=FIRST_COMPLETED)
+                for key, (ind, futures) in list(pending.items()):
+                    if all(f.done() for f in futures):
+                        del pending[key]
+                        fit = self.engine.collect(ind, futures)
+                        self.eval_dict[tuple(ind)] = fit
+                        finish(ind, fit, 1)
+                        if stop:
+                            break
+        finally:
+            for _, futures in pending.values():
+                for f in futures:
+                    f.cancel()
+        if chunk and not stop:
+            record(gen, chunk, chunk_nevals)
 
     def _log_and_visualize_results(self, logbook):
         """
@@ -413,16 +554,9 @@ class GeneticAlgorithm:
             self.tracker.write_logbook_file(logbook)
             self.tracker.log_clfs([], gen, [])
 
-            # Early stopping logic (respeta la dirección: los regresores minimizan)
-            gen_fits = [ind.fitness.values[0] for ind in population]
-            if self.maximize:
-                gen_best_fitness = max(gen_fits)
-                improved = best_fitness is None or gen_best_fitness > best_fitness + min_delta
-            else:
-                gen_best_fitness = min(gen_fits)
-                improved = best_fitness is None or gen_best_fitness < best_fitness - min_delta
-
-            if improved:
+            # Early stopping logic
+            gen_best_fitness = self._best_of(population)
+            if self._is_improvement(gen_best_fitness, best_fitness, min_delta):
                 best_fitness = gen_best_fitness
                 no_improve = 0
             else:
@@ -430,13 +564,7 @@ class GeneticAlgorithm:
 
             if early_stopping and no_improve >= patience:
                 self.generations_run_ = gen
-                logger.info("="*70)
-                logger.info(f"⚠️  Early Stopping Triggered")
-                logger.info(f"  Generation: {gen}/{ngen}")
-                logger.info(f"  Best fitness: {best_fitness:.6f}")
-                logger.info(f"  No improvement for {no_improve} generations (patience={patience})")
-                logger.info(f"  Stopping optimization early to avoid wasted evaluations")
-                logger.info("="*70)
+                self._log_early_stop(gen, ngen, best_fitness, no_improve, patience)
                 self.stopped_early_ = True
                 break
 

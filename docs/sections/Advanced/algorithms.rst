@@ -1,0 +1,97 @@
+Search algorithms
+=================
+
+By default ``GeneticSearch`` uses the original generational genetic algorithm
+(``algorithm="ga"``). Other algorithms are available through an **ask/tell** interface
+and are selected with the ``algorithm`` parameter:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Name
+     - Algorithm
+     - ``algorithm_params``
+     - Async
+   * - ``"ga"`` (default)
+     - Generational GA with elitism (DEAP)
+     - use ``cxpb``, ``mutpb``, ``tournsize``, ``indpb``, ``n_elites``
+     - no
+   * - ``"de"``
+     - Differential Evolution rand/1/bin
+     - ``F=0.7``, ``CR=0.9``
+     - no
+   * - ``"cmaes"``
+     - CMA-ES
+     - ``sigma=0.3``
+     - no
+   * - ``"pso"``
+     - Particle Swarm Optimization (global best)
+     - ``w=0.7``, ``c1=1.5``, ``c2=1.5``
+     - no
+   * - ``"steady_state"``
+     - Steady-state GA (each result replaces the worst individual)
+     - ``tournsize=3``, ``cxpb=0.5``, ``indpb=0.2``, ``sigma=0.3``
+     - yes
+   * - ``"random"``
+     - Random search (baseline)
+     -
+     - yes
+
+.. code-block:: python
+
+    opt = GeneticSearch(estimator_class=RandomForestClassifier, hyperparam_space=space, cv=5,
+                        algorithm="de", algorithm_params={"F": 0.8, "CR": 0.9},
+                        generations=10, population_size=20)
+
+Every algorithm uses the same budget (``population_size * (generations + 1)`` candidates),
+fitness cache, parallel engine, early stopping, ``initial_params``/``include_default``
+seeding and results (``logbook_``, ``populations_``, ``n_trials_``).
+
+Asynchronous evaluation
+-----------------------
+
+With ``async_eval=True`` (only for ``"steady_state"`` and ``"random"``) there is no
+generation barrier: as soon as any worker finishes, the algorithm receives the result and
+a new candidate is submitted. This keeps every core busy when training times vary a lot
+between candidates (e.g. ``n_estimators`` from 5 to 250). Each block of
+``population_size`` results is recorded as one generation.
+
+.. code-block:: python
+
+    opt = GeneticSearch(..., algorithm="steady_state", async_eval=True, n_jobs=-1)
+
+Writing your own algorithm
+--------------------------
+
+Subclass :class:`~mloptimizer.domain.optimization.algorithms.SearchAlgorithm` and
+implement ``ask(n)`` (return ``n`` integer genomes) and ``tell(genomes, fitnesses)``.
+After ``setup`` the instance has ``self.low``/``self.high`` (gene bounds), ``self.rng``
+(a local ``numpy.random.Generator``), ``self.maximize`` and helpers ``_decode``/``_encode``
+(normalized ``[0, 1]^d`` <-> genome) and ``_score`` (fitness as a value to maximize).
+
+.. code-block:: python
+
+    from mloptimizer.domain.optimization.algorithms import SearchAlgorithm
+
+    class HillClimber(SearchAlgorithm):
+        def ask(self, n):
+            if not hasattr(self, "best"):
+                return [self._decode(u) for u in self._initial_points(n)]
+            noise = self.rng.normal(0, 0.05, (n, self.dim))
+            return [self._decode(self._encode(self.best) + e) for e in noise]
+
+        def tell(self, genomes, fitnesses):
+            i = max(range(len(genomes)), key=lambda k: self._score(fitnesses[k]))
+            if not hasattr(self, "best") or self._score(fitnesses[i]) > self.best_score:
+                self.best, self.best_score = genomes[i], self._score(fitnesses[i])
+
+    opt = GeneticSearch(..., algorithm=HillClimber)  # class, instance or registered name
+
+To make it available by name, register it as an entry point in your package::
+
+    # pyproject.toml of your package
+    [project.entry-points."mloptimizer.algorithms"]
+    hill_climber = "my_package.algorithms:HillClimber"
+
+and use ``GeneticSearch(..., algorithm="hill_climber")``. See also the example
+``examples/plot_custom_algorithm.py``.

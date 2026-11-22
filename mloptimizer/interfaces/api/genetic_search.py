@@ -57,6 +57,23 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
         the load better when the population is small; it needs ``cv`` with a deterministic
         splitter. "auto" uses "fold" when possible and "individual" otherwise.
 
+    algorithm : str, SearchAlgorithm subclass or instance, optional (default="ga")
+        Search algorithm. "ga" is the original generational genetic algorithm (uses
+        cxpb, mutpb, tournsize, indpb, n_elites). Built-in ask/tell alternatives:
+        "random", "de" (Differential Evolution), "cmaes", "pso", "steady_state".
+        Third-party algorithms registered under the ``mloptimizer.algorithms`` entry
+        point group can be used by name. See
+        :mod:`mloptimizer.domain.optimization.algorithms`.
+
+    algorithm_params : dict or None, optional (default=None)
+        Keyword arguments for the algorithm class, e.g. ``{"F": 0.8, "CR": 0.9}`` for "de".
+
+    async_eval : bool, optional (default=False)
+        Asynchronous steady-state evaluation: a new candidate is generated as soon as any
+        worker finishes, with no generation barrier. Needs an algorithm that supports it
+        ("steady_state" or "random"). Results then depend on completion order, so they are
+        only reproducible with ``n_jobs=1``.
+
     cv : int, sklearn.model_selection.BaseCrossValidator, or None
         Cross-validation strategy:
         - int: number of splits (StratifiedKFold if classifier, else KFold)
@@ -152,7 +169,8 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
                  generations=20, population_size=20, cxpb=0.5, mutpb=0.8,
                  n_elites=3, tournsize=3, indpb=0.2,
                  initial_params=None, include_default=True, verbose=0,
-                 n_jobs=None, parallel_granularity="auto"):
+                 n_jobs=None, parallel_granularity="auto",
+                 algorithm="ga", algorithm_params=None, async_eval=False):
         """Initialize the GeneticOptimizer with the necessary components."""
         # Configure logging based on verbose level
         self.verbose = verbose
@@ -170,6 +188,9 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
         self.use_parallel = use_parallel
         self.n_jobs = n_jobs
         self.parallel_granularity = parallel_granularity
+        self.algorithm = algorithm
+        self.algorithm_params = algorithm_params
+        self.async_eval = async_eval
         self.use_mlflow = use_mlflow
         self.disable_file_output = disable_file_output
 
@@ -394,7 +415,10 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
             initial_params=self.initial_params,
             include_default=self.include_default,
             n_jobs=self.n_jobs,
-            parallel_granularity=self.parallel_granularity
+            parallel_granularity=self.parallel_granularity,
+            algorithm=self.algorithm,
+            algorithm_params=self.algorithm_params,
+            async_eval=self.async_eval
         )
 
         # Start timing the optimization
@@ -566,6 +590,9 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
             "use_parallel": self.use_parallel,
             "n_jobs": self.n_jobs,
             "parallel_granularity": self.parallel_granularity,
+            "algorithm": self.algorithm,
+            "algorithm_params": self.algorithm_params,
+            "async_eval": self.async_eval,
             "cv": self.cv,
             "use_mlflow": self.use_mlflow,
             "early_stopping": self.early_stopping,
@@ -640,6 +667,9 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
             'use_parallel': self.use_parallel,
             'n_jobs': self.n_jobs,
             'parallel_granularity': self.parallel_granularity,
+            'algorithm': self.algorithm,
+            'algorithm_params': self.algorithm_params,
+            'async_eval': self.async_eval,
             'cv': self.cv,
             'use_mlflow': self.use_mlflow,
             'early_stopping': self.early_stopping,

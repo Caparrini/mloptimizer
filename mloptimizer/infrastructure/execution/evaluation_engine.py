@@ -13,6 +13,7 @@ Design:
 """
 import numbers
 import os
+from concurrent.futures import Future
 import pickle
 import shutil
 import tempfile
@@ -130,31 +131,42 @@ class EvaluationEngine:
                 env={var: inner_threads for var in _THREAD_ENV_VARS})
         return self._executor
 
-    def evaluate(self, individuals):
-        """Return the fitness tuple of each individual, in the same order."""
-        individuals = list(individuals)
-        if self.n_workers == 1 or not individuals:
-            return [self.evaluator.evaluate_individual(ind) for ind in individuals]
+    def submit(self, individual):
+        """
+        Start the evaluation of one individual and return its futures.
+
+        Sequential engines evaluate immediately and return an already resolved future.
+        Pass the result to :meth:`collect` to get the fitness tuple.
+        """
+        if self.n_workers == 1:
+            done = Future()
+            done.set_result(self.evaluator.evaluate_individual(individual))
+            return [done]
         executor = self._get_executor()
         path = self._state_path
         if self.splits is None:
-            return [fut.result() for fut in [executor.submit(_eval_individual_task, path, ind)
-                                             for ind in individuals]]
+            return [executor.submit(_eval_individual_task, path, individual)]
+        return [executor.submit(_eval_fold_task, path, individual, f) for f in range(len(self.splits))]
 
-        k = len(self.splits)
-        # Se envían todas las tareas de golpe: el pool las reparte dinámicamente
-        futures = [executor.submit(_eval_fold_task, path, ind, f) for ind in individuals for f in range(k)]
+    def collect(self, individual, futures):
+        """Wait for the futures of one individual and return its fitness tuple."""
+        if self.splits is None:
+            return futures[0].result()
+        folds = [fut.result() for fut in futures]
+        metrics = {m: np.mean([fold[m] for fold in folds]) for m in folds[0]}
         ev = self.evaluator
-        results = []
-        for i, ind in enumerate(individuals):
-            folds = [fut.result() for fut in futures[i * k:(i + 1) * k]]
-            metrics = {m: np.mean([fold[m] for fold in folds]) for m in folds[0]}
-            score = metrics[ev.fitness_score]
-            if ev.tracker is not None:
-                ev.tracker.log_evaluation(ev.individual_utils.get_clf(ind), metrics, fitness_score=score,
-                                          greater_is_better=is_classifier(ev.estimator_class))
-            results.append((score,))
-        return results
+        score = metrics[ev.fitness_score]
+        if ev.tracker is not None:
+            ev.tracker.log_evaluation(ev.individual_utils.get_clf(individual), metrics, fitness_score=score,
+                                      greater_is_better=is_classifier(ev.estimator_class))
+        return (score,)
+
+    def evaluate(self, individuals):
+        """Return the fitness tuple of each individual, in the same order."""
+        individuals = list(individuals)
+        # Se envían todas las tareas de golpe: el pool las reparte dinámicamente
+        handles = [self.submit(ind) for ind in individuals]
+        return [self.collect(ind, h) for ind, h in zip(individuals, handles)]
 
     def close(self):
         if self._executor is not None:

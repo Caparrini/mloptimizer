@@ -1,0 +1,209 @@
+"""Built-in ask/tell algorithms: random search, DE, CMA-ES, PSO and steady-state GA."""
+import numpy as np
+from deap import base, cma
+
+from .base import SearchAlgorithm
+
+
+class RandomSearch(SearchAlgorithm):
+    """Uniform random sampling of the search space (baseline)."""
+
+    supports_async = True
+
+    def ask(self, n):
+        if not hasattr(self, "_asked"):
+            self._asked = True
+            return [self._decode(u) for u in self._initial_points(n)]
+        return [self._decode(u) for u in self.rng.random((n, self.dim))]
+
+    def tell(self, genomes, fitnesses):
+        pass
+
+
+class DifferentialEvolution(SearchAlgorithm):
+    """
+    Differential Evolution, rand/1/bin, in the normalized space [0, 1]^d.
+
+    Parameters
+    ----------
+    F : float, default=0.7
+        Differential weight.
+    CR : float, default=0.9
+        Crossover probability.
+    """
+
+    def __init__(self, F=0.7, CR=0.9):
+        self.F = F
+        self.CR = CR
+
+    def ask(self, n):
+        if not hasattr(self, "pop"):
+            self._trials = self._initial_points(n)
+            return [self._decode(u) for u in self._trials]
+        size = len(self.pop)
+        trials = np.empty((n, self.dim))
+        for k in range(n):
+            i = k % size
+            others = [j for j in range(size) if j != i]
+            r1, r2, r3 = self.rng.choice(others, 3, replace=len(others) < 3)
+            mutant = self.pop[r1] + self.F * (self.pop[r2] - self.pop[r3])
+            cross = self.rng.random(self.dim) < self.CR
+            cross[self.rng.integers(self.dim)] = True  # al menos un gen del mutante
+            trials[k] = np.clip(np.where(cross, mutant, self.pop[i]), 0.0, 1.0)
+        self._trials = trials
+        return [self._decode(u) for u in trials]
+
+    def tell(self, genomes, fitnesses):
+        scores = np.array([self._score(f) for f in fitnesses], dtype=float)
+        if not hasattr(self, "pop"):
+            self.pop, self.fit = self._trials.copy(), scores
+            return
+        for k, s in enumerate(scores):
+            i = k % len(self.pop)
+            if s >= self.fit[i]:  # selección uno a uno: el trial reemplaza a su objetivo
+                self.pop[i], self.fit[i] = self._trials[k], s
+
+
+class _Fitness(base.Fitness):
+    weights = (1.0,)
+
+
+class _CMAIndividual(list):
+    def __init__(self, values, score):
+        super().__init__(values)
+        self.fitness = _Fitness((score,))
+
+
+class CMAES(SearchAlgorithm):
+    """
+    CMA-ES (DEAP's strategy update) in the normalized space [0, 1]^d.
+
+    Sampling uses the algorithm's local RNG instead of DEAP's global ``numpy.random``.
+    The first initial genome, if any, is used as the starting centroid.
+
+    Parameters
+    ----------
+    sigma : float, default=0.3
+        Initial step size in the normalized space.
+    """
+
+    def __init__(self, sigma=0.3):
+        self.sigma = sigma
+
+    def ask(self, n):
+        if not hasattr(self, "strategy"):
+            centroid = self._encode(self.initial_genomes[0]) if self.initial_genomes else np.full(self.dim, 0.5)
+            self.strategy = cma.Strategy(centroid=list(centroid), sigma=self.sigma, lambda_=n)
+        s = self.strategy
+        z = self.rng.standard_normal((n, self.dim))
+        self._samples = s.centroid + s.sigma * z @ s.BD.T
+        return [self._decode(x) for x in self._samples]
+
+    def tell(self, genomes, fitnesses):
+        # La estrategia se actualiza con las muestras sin recortar (el recorte solo afecta al decode)
+        pop = [_CMAIndividual(x, self._score(f)) for x, f in zip(self._samples, fitnesses)]
+        self.strategy.update(pop)
+
+
+class ParticleSwarm(SearchAlgorithm):
+    """
+    Global-best Particle Swarm Optimization in the normalized space [0, 1]^d.
+
+    Parameters
+    ----------
+    w : float, default=0.7
+        Inertia weight.
+    c1, c2 : float, default=1.5
+        Cognitive and social coefficients.
+    """
+
+    def __init__(self, w=0.7, c1=1.5, c2=1.5):
+        self.w, self.c1, self.c2 = w, c1, c2
+
+    def ask(self, n):
+        if not hasattr(self, "x"):
+            self.x = self._initial_points(n)
+            self.v = np.zeros_like(self.x)
+        return [self._decode(u) for u in self.x]
+
+    def tell(self, genomes, fitnesses):
+        scores = np.array([self._score(f) for f in fitnesses], dtype=float)
+        if not hasattr(self, "pbest"):
+            self.pbest, self.pbest_fit = self.x.copy(), scores
+        better = scores > self.pbest_fit
+        self.pbest[better], self.pbest_fit[better] = self.x[better], scores[better]
+        gbest = self.pbest[np.argmax(self.pbest_fit)]
+        r1, r2 = self.rng.random(self.x.shape), self.rng.random(self.x.shape)
+        self.v = self.w * self.v + self.c1 * r1 * (self.pbest - self.x) + self.c2 * r2 * (gbest - self.x)
+        self.x = np.clip(self.x + self.v, 0.0, 1.0)
+
+
+class SteadyStateGA(SearchAlgorithm):
+    """
+    Steady-state genetic algorithm: each new result replaces the worst individual.
+
+    It accepts results one at a time and in any order, so it supports asynchronous
+    evaluation (``async_eval=True``): a new child is generated as soon as any worker
+    finishes, with no generation barrier.
+
+    Parameters
+    ----------
+    tournsize : int, default=3
+        Tournament size for parent selection.
+    cxpb : float, default=0.5
+        Probability of two-point crossover.
+    indpb : float, default=0.2
+        Per-gene mutation probability.
+    sigma : float, default=0.3
+        Gaussian mutation standard deviation as a fraction of each gene's range.
+    """
+
+    supports_async = True
+
+    def __init__(self, tournsize=3, cxpb=0.5, indpb=0.2, sigma=0.3):
+        self.tournsize, self.cxpb, self.indpb, self.sigma = tournsize, cxpb, indpb, sigma
+
+    def setup(self, *args, **kwargs):
+        super().setup(*args, **kwargs)
+        self.pop, self.fit = [], []
+        self._pending_random = [self._decode(u) for u in self._initial_points(self.population_size)]
+        return self
+
+    def ask(self, n):
+        out = []
+        for _ in range(n):
+            # Hasta tener una población evaluada se muestrea al azar (más las semillas)
+            if self._pending_random:
+                out.append(self._pending_random.pop(0))
+            elif len(self.pop) < 2:
+                out.append(self._decode(self.rng.random(self.dim)))
+            else:
+                out.append(self._child())
+        return out
+
+    def _tournament(self):
+        idx = self.rng.choice(len(self.pop), min(self.tournsize, len(self.pop)), replace=False)
+        return self.pop[max(idx, key=lambda i: self.fit[i])]
+
+    def _child(self):
+        a, b = list(self._tournament()), list(self._tournament())
+        if self.dim > 1 and self.rng.random() < self.cxpb:
+            i, j = sorted(self.rng.choice(self.dim + 1, 2, replace=False))
+            a[i:j] = b[i:j]
+        span = self.high - self.low
+        for g in range(self.dim):
+            if span[g] > 0 and self.rng.random() < self.indpb:
+                delta = int(round(self.rng.normal(0, self.sigma * span[g]))) or int(self.rng.choice([-1, 1]))
+                a[g] = int(min(self.high[g], max(self.low[g], a[g] + delta)))
+        return a
+
+    def tell(self, genomes, fitnesses):
+        for g, f in zip(genomes, fitnesses):
+            s = self._score(f)
+            if len(self.pop) < self.population_size:
+                self.pop.append(list(g))
+                self.fit.append(s)
+            else:
+                worst = int(np.argmin(self.fit))
+                if s > self.fit[worst]:
+                    self.pop[worst], self.fit[worst] = list(g), s

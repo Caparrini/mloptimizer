@@ -34,7 +34,8 @@ The genetic algorithm used in mloptimizer provides an efficient and flexible app
 - Optional mlflow compatibility for tracking the optimization process
 - Generation-level MLflow tracking with nested runs
 - Responsive Plotly visualizations with WebGL acceleration
-- Joblib-based parallelization for better compatibility
+- Parallel evaluation per (individual, CV fold) with `n_jobs`, without thread oversubscription
+- Alternative search algorithms (Differential Evolution, CMA-ES, PSO, steady-state GA with asynchronous evaluation) and a plugin interface for custom ones
 
 ## Installation
 
