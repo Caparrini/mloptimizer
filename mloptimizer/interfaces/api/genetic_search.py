@@ -149,7 +149,7 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
         # Set the genetic algorithm parameters
         # If hyperparam_space not provided, use default for the estimator_class
         if hyperparam_space is None:
-            self.hyperparam_space = HyperparameterSpaceService.load_default_hyperparameter_space(
+            self.hyperparam_space = HyperparameterSpaceService().load_default_hyperparameter_space(
                 estimator_class)
         else:
             self.hyperparam_space = hyperparam_space
