@@ -47,6 +47,16 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
     use_parallel : bool, optional (default=True)
         Whether to run the optimization in parallel. If True, parallel processing is enabled.
 
+    n_jobs : int or None, optional (default=None)
+        Number of worker processes used to evaluate individuals (joblib conventions,
+        -1 = all CPUs). None keeps the previous behaviour: all CPUs if ``use_parallel``
+        else sequential. Any value other than None/1 enables parallel evaluation.
+
+    parallel_granularity : {"auto", "fold", "individual"}, optional (default="auto")
+        Parallel task unit. "fold" runs one task per (individual, CV fold), which balances
+        the load better when the population is small; it needs ``cv`` with a deterministic
+        splitter. "auto" uses "fold" when possible and "individual" otherwise.
+
     cv : int, sklearn.model_selection.BaseCrossValidator, or None
         Cross-validation strategy:
         - int: number of splits (StratifiedKFold if classifier, else KFold)
@@ -141,7 +151,8 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
                  early_stopping=False, patience=5, min_delta=0.01,
                  generations=20, population_size=20, cxpb=0.5, mutpb=0.8,
                  n_elites=3, tournsize=3, indpb=0.2,
-                 initial_params=None, include_default=True, verbose=0):
+                 initial_params=None, include_default=True, verbose=0,
+                 n_jobs=None, parallel_granularity="auto"):
         """Initialize the GeneticOptimizer with the necessary components."""
         # Configure logging based on verbose level
         self.verbose = verbose
@@ -157,6 +168,8 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
         self.estimator_class = estimator_class
         self.scoring = scoring
         self.use_parallel = use_parallel
+        self.n_jobs = n_jobs
+        self.parallel_granularity = parallel_granularity
         self.use_mlflow = use_mlflow
         self.disable_file_output = disable_file_output
 
@@ -379,7 +392,9 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
             patience=self.patience,
             min_delta=self.min_delta,
             initial_params=self.initial_params,
-            include_default=self.include_default
+            include_default=self.include_default,
+            n_jobs=self.n_jobs,
+            parallel_granularity=self.parallel_granularity
         )
 
         # Start timing the optimization
@@ -549,6 +564,8 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
             "seed": self.seed,
             "scoring": self.scoring,
             "use_parallel": self.use_parallel,
+            "n_jobs": self.n_jobs,
+            "parallel_granularity": self.parallel_granularity,
             "cv": self.cv,
             "use_mlflow": self.use_mlflow,
             "early_stopping": self.early_stopping,
@@ -621,6 +638,8 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
             'seed': self.seed,
             'scoring': self.scoring,
             'use_parallel': self.use_parallel,
+            'n_jobs': self.n_jobs,
+            'parallel_granularity': self.parallel_granularity,
             'cv': self.cv,
             'use_mlflow': self.use_mlflow,
             'early_stopping': self.early_stopping,

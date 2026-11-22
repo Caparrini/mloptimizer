@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 from matplotlib import pyplot as plt
 from mloptimizer.application.reporting.plots import plotly_search_space, plotly_logbook, plot_logbook
 from mloptimizer.infrastructure.tracking import Tracker
+from mloptimizer.infrastructure.execution import EvaluationEngine
 from mloptimizer.domain.evaluation import Evaluator
 from mloptimizer.domain.population import IndividualUtils
 
@@ -61,7 +62,7 @@ def mutGaussianInt(individual, low, up, indpb, sigma=0.3):
 class GeneticAlgorithm:
     def __init__(self, hyperparam_space: HyperparameterSpace = None, tracker: Tracker = None,
                  seed=None, evaluator: Evaluator=None, use_parallel=False, maximize=True,
-                 estimator_class=None):
+                 estimator_class=None, n_jobs=None, parallel_granularity="auto"):
         """
         Class to run the genetic algorithm (combined functionality from DeapOptimizer and GeneticAlgorithmRunner)
 
@@ -81,6 +82,11 @@ class GeneticAlgorithm:
             Whether to maximize or minimize the objective function
         estimator_class : class
             The estimator class being optimized (used for default individual seeding)
+        n_jobs : int, optional
+            Number of worker processes for evaluation (joblib conventions). None means
+            all CPUs if use_parallel else sequential.
+        parallel_granularity : {"auto", "fold", "individual"}
+            Parallel task unit, see :class:`~mloptimizer.infrastructure.execution.EvaluationEngine`.
         """
         self.hyperparam_space = hyperparam_space
         self.tracker = tracker
@@ -105,6 +111,9 @@ class GeneticAlgorithm:
         self.logbook = None
         self.stats = None
         self.setup()
+        if n_jobs is None:
+            n_jobs = -1 if use_parallel else 1
+        self.engine = EvaluationEngine(self.evaluator, n_jobs=n_jobs, granularity=parallel_granularity)
 
         self.generations_run_ = 0
         self.stopped_early_ = False
@@ -313,12 +322,15 @@ class GeneticAlgorithm:
         """
         hof, pop = self._pre_run(indpb=indpb, n_elites=n_elites, population_size=population_size, tournsize=tournsize,
                                   initial_params=initial_params, include_default=include_default)
-        population, logbook, hof = self.custom_ea_simple(population=pop, toolbox=self.toolbox, cxpb=cxpb,
-                                                         mutpb=mutation_prob, ngen=n_generations, halloffame=hof,
-                                                         checkpoint_path=self.tracker.opt_run_checkpoint_path,
-                                                         stats=self.stats, early_stopping=early_stopping,
-                                                         patience=patience, min_delta=min_delta,
-                                                         n_elites=n_elites)
+        try:
+            population, logbook, hof = self.custom_ea_simple(population=pop, toolbox=self.toolbox, cxpb=cxpb,
+                                                             mutpb=mutation_prob, ngen=n_generations, halloffame=hof,
+                                                             checkpoint_path=self.tracker.opt_run_checkpoint_path,
+                                                             stats=self.stats, early_stopping=early_stopping,
+                                                             patience=patience, min_delta=min_delta,
+                                                             n_elites=n_elites)
+        finally:
+            self.engine.close()
         self.logbook = logbook
         self._log_and_visualize_results(logbook)
 
@@ -449,7 +461,7 @@ class GeneticAlgorithm:
             key = tuple(ind)
             if key not in self.eval_dict:
                 pending.setdefault(key, ind)
-        fitnesses = toolbox.map(toolbox.evaluate, list(pending.values()))
+        fitnesses = self.engine.evaluate(pending.values())
         self.eval_dict.update(zip(pending.keys(), fitnesses))
 
         for c, ind in enumerate(invalid_ind, start=1):

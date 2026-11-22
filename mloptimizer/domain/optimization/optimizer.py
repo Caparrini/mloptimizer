@@ -58,7 +58,8 @@ class Optimizer:
                  fitness_score=None, metrics=None, seed=random.randint(0, 1000000),
                  use_parallel=False, use_mlflow=False, disable_file_output=True,
                  early_stopping: bool = False, patience: int = 5, min_delta: float = 0.01,
-                 initial_params: list = None, include_default: bool = False):
+                 initial_params: list = None, include_default: bool = False,
+                 n_jobs: int = None, parallel_granularity: str = "auto"):
         """
         Creates object BaseOptimizer.
 
@@ -96,6 +97,11 @@ class Optimizer:
             List of hyperparameter dictionaries to seed the initial population with.
         include_default : bool, optional (default=False)
             If True, include an individual representing sklearn defaults in the initial population.
+        n_jobs : int, optional (default=None)
+            Number of worker processes for evaluation (joblib conventions, -1 = all CPUs).
+            None means all CPUs if use_parallel else sequential.
+        parallel_granularity : {"auto", "fold", "individual"}, optional (default="auto")
+            Parallel task unit: one task per (individual, CV fold) or per individual.
         """
         from mloptimizer.domain.population import IndividualUtils
         # Model class
@@ -122,8 +128,10 @@ class Optimizer:
         self.mlopt_seed = seed
         self.set_mlopt_seed(seed)
 
-        # Parallel
-        self.use_parallel = use_parallel
+        # Parallel: un n_jobs explícito distinto de 1 también activa el modo paralelo (Tracker sin tqdm)
+        self.n_jobs = n_jobs
+        self.parallel_granularity = parallel_granularity
+        self.use_parallel = use_parallel or n_jobs not in (None, 1)
 
         # mlflow
         self.use_mlflow = use_mlflow
@@ -296,6 +304,8 @@ class Optimizer:
                 'patience': self.patience if self.early_stopping else None,
                 'min_delta': self.min_delta if self.early_stopping else None,
                 'use_parallel': self.use_parallel,
+                'n_jobs': self.n_jobs,
+                'parallel_granularity': self.parallel_granularity,
                 'n_evolvable_params': len(self.hyperparam_space.evolvable_hyperparams),
                 'evolvable_params': list(self.hyperparam_space.evolvable_hyperparams.keys()),
             }
@@ -324,7 +334,9 @@ class Optimizer:
                                                   evaluator=self.evaluator,
                                                   use_parallel=self.use_parallel,
                                                   maximize=is_classifier(self.estimator_class),
-                                                  estimator_class=self.estimator_class)
+                                                  estimator_class=self.estimator_class,
+                                                  n_jobs=self.n_jobs,
+                                                  parallel_granularity=self.parallel_granularity)
 
 
         # Run genetic algorithm
