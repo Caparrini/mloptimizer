@@ -43,7 +43,11 @@ def main():
     ap.add_argument("--plot", help="ruta PNG para la gráfica de speedup")
     args = ap.parse_args()
 
-    table = scaling_table(pd.read_csv(args.csv))
+    df = pd.read_csv(args.csv)
+    if "granularity" in df:
+        global KEYS
+        KEYS = ["estimator", "dataset", "granularity"]
+    table = scaling_table(df)
     with pd.option_context("display.width", 200, "display.max_columns", 20):
         print(table.round(3).to_string(index=False))
 
@@ -55,7 +59,7 @@ def main():
         pmax = table["cpus"].max()
         ax.plot([1, pmax], [1, pmax], "k--", lw=1, label="ideal")
         for key, g in table.groupby(KEYS):
-            ax.plot(g["cpus"], g["speedup"], "o-", label=f"{key[0]} / {key[1]}")
+            ax.plot(g["cpus"], g["speedup"], "o-", label=" / ".join(map(str, key)))
         ax.set_xlabel("CPUs (p)")
         ax.set_ylabel("Speedup S(p)")
         ax.legend()

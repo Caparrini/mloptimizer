@@ -9,6 +9,7 @@ sin cambiar la API. p=1 usa la ruta secuencial (use_parallel=False) como T1.
 """
 import argparse
 import csv
+import itertools
 import json
 import os
 import subprocess
@@ -32,12 +33,32 @@ def load_dataset(name):
     raise ValueError(f"dataset desconocido: {name}")
 
 
+def cpu_order():
+    """CPUs lógicas ordenadas: primero un hilo por núcleo físico, luego los hermanos de hyperthreading.
+
+    Con range(p), p=2 caería en los dos hilos del mismo núcleo físico y mediría hyperthreading,
+    no paralelismo real.
+    """
+    def core_of(cpu):
+        base = f"/sys/devices/system/cpu/cpu{cpu}/topology/"
+        try:
+            with open(base + "physical_package_id") as f1, open(base + "core_id") as f2:
+                return int(f1.read()), int(f2.read())
+        except OSError:
+            return 0, cpu
+    seen, order = {}, []
+    for cpu in sorted(os.sched_getaffinity(0)):
+        rank = seen[core_of(cpu)] = seen.get(core_of(cpu), -1) + 1
+        order.append((rank, cpu))
+    return [cpu for _, cpu in sorted(order)]
+
+
 def run_single(cfg):
     """Ejecuta una búsqueda dentro de este proceso e imprime una línea JSON."""
     import importlib
     import numpy as np
 
-    os.sched_setaffinity(0, set(range(cfg["cpus"])))
+    os.sched_setaffinity(0, set(cpu_order()[:cfg["cpus"]]))
     from mloptimizer.domain.hyperspace import HyperparameterSpace
     from mloptimizer.interfaces.api import GeneticSearch
 
@@ -47,7 +68,10 @@ def run_single(cfg):
     space = HyperparameterSpace.get_default_hyperparameter_space(estimator_class)
     gs = GeneticSearch(estimator_class=estimator_class, hyperparam_space=space, cv=cfg["cv"],
                        seed=cfg["seed"], generations=cfg["gens"], population_size=cfg["pop"],
-                       use_parallel=cfg["cpus"] > 1, disable_file_output=True, verbose=0)
+                       use_parallel=cfg["cpus"] > 1, disable_file_output=True, verbose=0,
+                       # solo se pasa si no es "auto", para poder medir versiones sin este parámetro
+                       **({} if cfg.get("granularity", "auto") == "auto"
+                          else {"parallel_granularity": cfg["granularity"]}))
     t0 = time.perf_counter()
     gs.fit(X, y)
     wall = time.perf_counter() - t0
@@ -68,6 +92,7 @@ def main():
     ap.add_argument("--gens", type=int, default=5)
     ap.add_argument("--cv", type=int, default=5)
     ap.add_argument("--repeats", type=int, default=3)
+    ap.add_argument("--granularity", nargs="+", default=["auto"], choices=["auto", "fold", "individual"])
     ap.add_argument("--out", default="benchmarks/results/search.csv")
     args = ap.parse_args()
 
@@ -77,25 +102,23 @@ def main():
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     rows = []
-    for est in args.estimators:
-        for ds in args.datasets:
-            for p in args.cpus:
-                for r in range(args.repeats):
-                    cfg = {"estimator": est, "dataset": ds, "cpus": p, "pop": args.pop,
-                           "gens": args.gens, "cv": args.cv, "seed": 42, "repeat": r}
-                    out = subprocess.run([sys.executable, __file__, "--single", json.dumps(cfg)],
-                                         capture_output=True, text=True)
-                    if out.returncode != 0:
-                        print(f"FALLÓ {cfg}:\n{out.stderr[-2000:]}", file=sys.stderr)
-                        continue
-                    row = json.loads(out.stdout.strip().splitlines()[-1])
-                    rows.append(row)
-                    print(row, flush=True)
-                    # se reescribe cada vez para no perder resultados si se interrumpe
-                    with open(args.out, "w", newline="") as f:
-                        w = csv.DictWriter(f, fieldnames=list(rows[0]))
-                        w.writeheader()
-                        w.writerows(rows)
+    grid = itertools.product(args.estimators, args.datasets, args.granularity, args.cpus, range(args.repeats))
+    for est, ds, gran, p, r in grid:
+        cfg = {"estimator": est, "dataset": ds, "granularity": gran, "cpus": p, "pop": args.pop,
+               "gens": args.gens, "cv": args.cv, "seed": 42, "repeat": r}
+        out = subprocess.run([sys.executable, __file__, "--single", json.dumps(cfg)],
+                             capture_output=True, text=True)
+        if out.returncode != 0:
+            print(f"FALLÓ {cfg}:\n{out.stderr[-2000:]}", file=sys.stderr)
+            continue
+        row = json.loads(out.stdout.strip().splitlines()[-1])
+        rows.append(row)
+        print(row, flush=True)
+        # se reescribe cada vez para no perder resultados si se interrumpe
+        with open(args.out, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
 
 
 if __name__ == "__main__":
