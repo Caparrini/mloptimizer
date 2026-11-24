@@ -11,7 +11,9 @@ from mloptimizer import _native
 from mloptimizer._native import _fallback as py
 from mloptimizer.domain.evaluation.evaluator import _default_classification_metrics, _default_regression_metrics
 
-core = pytest.importorskip("mloptimizer._native._core", reason="extensión nativa no compilada")
+if not _native.AVAILABLE:
+    pytest.skip("extensión nativa no compilada o MLOPT_NATIVE=0", allow_module_level=True)
+core = _native.impl
 THREADS = [1, 2, max(2, core.max_threads())]
 
 
@@ -97,4 +99,4 @@ def test_env_var_forces_fallback():
     code = "import mloptimizer._native as n; print(n.AVAILABLE)"
     out = subprocess.run([sys.executable, "-c", code], env={**os.environ, "MLOPT_NATIVE": "0"},
                          capture_output=True, text=True, check=True)
-    assert out.stdout.strip() == "False" and _native.AVAILABLE
+    assert out.stdout.strip() == "False"

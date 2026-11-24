@@ -11,6 +11,7 @@ The advanced customization options in `mloptimizer` enable fine-tuning of the op
    parallel
    algorithms
    native
+   distributed
    logging
 
 

@@ -47,6 +47,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["keras>=2.13.1rc0", "mlflow", "pytest-cov", "pytest-mock"]
+mpi = ["mpi4py>=3.1"]
 docs = [
     "sphinx-autoapi", "sphinx-favicon", "sphinx-gallery==0.14.0", "pydata-sphinx-theme", "sphinx_mdinclude",
     "sphinxcontrib-mermaid", "tensorflow>=2.12.0", "hyperopt", "ucimlrepo", "sphinx-github-changelog",

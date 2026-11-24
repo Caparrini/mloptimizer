@@ -10,7 +10,7 @@ endif()
 set(PYBIND11_FINDPYTHON ON)
 find_package(pybind11 CONFIG REQUIRED)
 
-pybind11_add_module(_core module.cpp)
+pybind11_add_module(_core module.cpp forest.cpp)
 
 # OpenMP es opcional: sin él las funciones corren en un hilo y dan el mismo resultado
 find_package(OpenMP)

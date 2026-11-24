@@ -19,6 +19,11 @@ What uses it
 - The default metrics (accuracy, balanced accuracy, MAE, MSE, RMSE) for 1-D numeric labels;
   anything else (text labels, multi-output) still goes to scikit-learn.
 - ``surrogate=True``: the kNN surrogate (``knn_predict``).
+- :class:`~mloptimizer.domain.model.HistRandomForestClassifier`: a scikit-learn compatible
+  random forest on quantile-binned features (``forest_fit``/``forest_predict_proba``), trees
+  built in parallel. It has a default hyperparameter space (the same as
+  ``RandomForestClassifier``), so ``GeneticSearch`` can tune it directly. It is the only
+  part that needs the compiled extension.
 
 Every function takes ``n_threads`` (0 = OpenMP default) and releases the GIL.
 

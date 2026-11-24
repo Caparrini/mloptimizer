@@ -35,7 +35,22 @@ The genetic algorithm used in mloptimizer provides an efficient and flexible app
 - Generation-level MLflow tracking with nested runs
 - Responsive Plotly visualizations with WebGL acceleration
 - Parallel evaluation per (individual, CV fold) with `n_jobs`, without thread oversubscription
-- Alternative search algorithms (Differential Evolution, CMA-ES, PSO, steady-state GA with asynchronous evaluation) and a plugin interface for custom ones
+- Alternative search algorithms (Differential Evolution, CMA-ES, PSO, steady-state GA with asynchronous evaluation, (μ+λ), island model, NSGA-II) and a plugin interface for custom ones
+- Cheaper searches: multi-fidelity screening (`fidelity=`) and kNN surrogate-assisted screening (`surrogate=True`)
+- Optional native C++17/OpenMP extension: GA step, metrics, kNN surrogate and a histogram random forest (`HistRandomForestClassifier`), with the same results for any number of threads
+- Distributed island model over MPI (`mpirun`, see the docs)
+
+### Option compatibility
+
+| Option | `algorithm="ga"` | ask/tell algorithms | `async_eval=True` | Needs |
+|---|---|---|---|---|
+| `n_jobs`, `parallel_granularity` | yes | yes | yes | — |
+| `async_eval` | no | `steady_state`, `random` | — | — |
+| `fidelity` / `surrogate` | yes | yes | no | — |
+| `algorithm="native_ga"`, `HistRandomForestClassifier` | — | yes | no | compiled extension |
+| native metrics | yes | yes | yes | compiled extension (falls back to scikit-learn) |
+
+`MLOPT_NATIVE=0` disables the native extension; everything except `HistRandomForestClassifier` keeps working with the pure-Python reference.
 
 ## Installation
 
@@ -58,6 +73,14 @@ pip install mloptimizer
 ```
 
 You can get more information about the package installation at https://pypi.org/project/mloptimizer/.
+
+From source, the native extension is compiled by `scikit-build-core` (needs CMake >= 3.18 and a
+C++17 compiler; OpenMP is optional):
+
+```bash
+pip install -e .
+python -c "import mloptimizer._native as n; print(n.AVAILABLE)"
+```
 
 
 ### Quickstart
@@ -120,10 +143,12 @@ The following dependencies are used in `mloptimizer`:
 * [Seaborn](https://seaborn.pydata.org/) - Statistical visualizations
 * [joblib](https://joblib.readthedocs.io/) - Parallel processing
 * [tqdm](https://github.com/tqdm/tqdm) - Progress bars
+* [pybind11](https://github.com/pybind/pybind11) and [scikit-build-core](https://scikit-build-core.readthedocs.io) - Native extension (build time)
 
 Optional:
 * [Keras](https://keras.io) - Deep learning library
 * [mlflow](https://mlflow.org) - Tracking the optimization process
+* [mpi4py](https://mpi4py.readthedocs.io) - Distributed island model
 
 ## Documentation
 

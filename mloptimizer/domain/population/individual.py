@@ -61,7 +61,7 @@ class IndividualUtils:
         params : dict
             Dictionary of hyperparameter values (e.g., {'max_depth': 10, 'max_features': 0.2})
         pcls : class, optional
-            The individual class to use (e.g., creator.Individual)
+            The individual class to use (e.g., GeneticAlgorithm.Individual)
 
         Returns
         -------

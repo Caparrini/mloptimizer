@@ -200,3 +200,32 @@ def test_native_ga_same_result_with_python_fallback(monkeypatch):
     native = list(_run("native_ga", seed=2, gens=5)[2][0])
     monkeypatch.setattr(_native, "ga_next", _fallback.ga_next)
     assert list(_run("native_ga", seed=2, gens=5)[2][0]) == native
+
+
+def test_genetic_algorithms_do_not_share_deap_state():
+    import pickle
+    ga_max, ga_min = _ga(Sphere(-1), True), _ga(Sphere(1), False)  # antes el segundo borraba la clase del primero
+    a, b = ga_max.Individual([1, 2]), ga_min.Individual([1, 2])
+    a.fitness.values, b.fitness.values = (1.0,), (1.0,)
+    assert a.fitness.weights == (1.0,) and b.fitness.weights == (-1.0,)
+    c = pickle.loads(pickle.dumps(a))  # clases de módulo: se deserializan en cualquier proceso
+    assert c == a and c.fitness.values == (1.0,) and c.fitness.weights == (1.0,)
+
+
+def test_nsga2_finds_a_pareto_front():
+    algo = algs.make_algorithm("nsga2", {"cost": lambda g: abs(g[0])}).setup([BOUNDS] * 2, seed=0, population_size=16)
+    for _ in range(30):
+        genomes = algo.ask(16)
+        algo.tell(genomes, [-float((g[0] - 50) ** 2 + g[1] ** 2) for g in genomes])
+    front = algo.pareto_front()
+    costs, fits = [c for _, _, c in front], [f for _, f, _ in front]
+    assert costs == sorted(costs) and fits == sorted(fits)  # más coste solo si mejora la fitness
+    assert costs[0] <= 5 and costs[-1] >= 40
+    with pytest.raises(ValueError):
+        algs.make_algorithm("nsga2")
+
+
+def test_genetic_search_with_nsga2():
+    gs = _search(algorithm="nsga2", algorithm_params={"cost": lambda g: g[0]})
+    algo = gs._optimizer_service.optimizer.genetic_algorithm.algorithm_
+    assert len(algo.pareto_front()) >= 1 and gs.score(*load_iris(return_X_y=True)) > 0.9

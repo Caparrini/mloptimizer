@@ -350,3 +350,71 @@ class NativeGA(SearchAlgorithm):
     def tell(self, genomes, fitnesses):
         self.pop = np.asarray(genomes, dtype=np.int32).reshape(len(genomes), self.dim)
         self.fit = np.array([self._score(f) for f in fitnesses], dtype=float)
+
+
+class _Fitness2(base.Fitness):
+    weights = (1.0, -1.0)  # puntuación a maximizar, coste a minimizar
+
+
+class _Ind2(list):
+    def __init__(self, genome, score, cost):
+        super().__init__(genome)
+        self.fitness = _Fitness2((score, cost))
+
+
+class NSGA2(SteadyStateGA):
+    """
+    NSGA-II for two objectives: the fitness (maximized as usual) and a ``cost`` of the
+    genome (minimized), e.g. a proxy of training time or model size.
+
+    Survivors are chosen from parents + children by non-dominated sorting and crowding
+    distance (DEAP's ``selNSGA2``); parents by binary tournament on (front, crowding).
+    The runner's logbook and hall of fame still use the fitness alone; the trade-off is
+    in :meth:`pareto_front`.
+
+    Parameters
+    ----------
+    cost : callable
+        ``cost(genome) -> float`` on the integer genome (genes in the order of the
+        evolvable hyperparameters), to minimize.
+    tournsize, cxpb, indpb, sigma
+        Variation operators, as in :class:`SteadyStateGA` (``tournsize`` is not used).
+    """
+
+    supports_async = False
+
+    def __init__(self, cost=None, tournsize=2, cxpb=0.9, indpb=0.2, sigma=0.3):
+        if not callable(cost):
+            raise ValueError("NSGA2 needs cost=callable(genome) -> float, the objective to minimize")
+        super().__init__(tournsize, cxpb, indpb, sigma)
+        self.cost = cost
+
+    def ask(self, n):
+        if not self.pop:
+            return [self._decode(u) for u in self._initial_points(n)]
+        return [self._child() for _ in range(n)]
+
+    def _tournament(self):
+        # Binario: gana el de mejor frente; en empate, el de mayor distancia de crowding
+        i, j = self.rng.choice(len(self.pop), 2, replace=len(self.pop) < 2)
+        key = lambda k: (-self._front[k], self._crowd[k])  # noqa: E731
+        return self.pop[i if key(i) >= key(j) else j]
+
+    def tell(self, genomes, fitnesses):
+        from deap import tools
+        pool = [_Ind2(g, self._score(f), float(self.cost(list(g)))) for g, f in zip(genomes, fitnesses)]
+        pool += [_Ind2(g, s, c) for g, s, c in zip(self.pop, self.fit, getattr(self, "_cost", []))]
+        survivors = tools.selNSGA2(pool, min(self.population_size, len(pool)))
+        front_of = {id(ind): r for r, front in enumerate(tools.sortNondominated(survivors, len(survivors)))
+                    for ind in front}
+        self.pop = [list(ind) for ind in survivors]
+        self.fit = [ind.fitness.values[0] for ind in survivors]
+        self._cost = [ind.fitness.values[1] for ind in survivors]
+        self._front = [front_of[id(ind)] for ind in survivors]
+        self._crowd = [getattr(ind.fitness, "crowding_dist", 0.0) for ind in survivors]
+
+    def pareto_front(self):
+        """Non-dominated genomes of the current population as ``(genome, fitness, cost)``."""
+        sign = 1 if self.maximize else -1
+        return sorted(((g, sign * s, c) for g, s, c, r in zip(self.pop, self.fit, self._cost, self._front) if r == 0),
+                      key=lambda t: t[2])

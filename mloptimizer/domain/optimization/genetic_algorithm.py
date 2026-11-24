@@ -8,7 +8,7 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.base import is_classifier
-from deap import creator, base, tools, algorithms
+from deap import base, tools, algorithms
 from deap.algorithms import eaSimple, varAnd
 
 from mloptimizer.domain.hyperspace import HyperparameterSpace
@@ -61,6 +61,29 @@ def mutGaussianInt(individual, low, up, indpb, sigma=0.3):
             # Clamp to bounds
             individual[i] = max(xl, min(xu, new_val))
     return individual,
+
+# Clases de módulo en lugar de deap.creator: creator es estado global (dos GA con distinto
+# sentido de optimización en el mismo proceso se pisaban) y sus clases dinámicas no se pueden
+# deserializar en un proceso que no las haya creado.
+class FitnessMax(base.Fitness):
+    weights = (1.0,)
+
+
+class FitnessMin(base.Fitness):
+    weights = (-1.0,)
+
+
+class IndividualMax(list):
+    def __init__(self, iterable=()):
+        super().__init__(iterable)
+        self.fitness = FitnessMax()
+
+
+class IndividualMin(list):
+    def __init__(self, iterable=()):
+        super().__init__(iterable)
+        self.fitness = FitnessMin()
+
 
 class GeneticAlgorithm:
     def __init__(self, hyperparam_space: HyperparameterSpace = None, tracker: Tracker = None,
@@ -170,19 +193,7 @@ class GeneticAlgorithm:
         self.stats.register("max", np.max)
         self.stats.register("med", np.median)
 
-        if hasattr(creator, "FitnessMax"):
-            del creator.FitnessMax
-        if hasattr(creator, "FitnessMin"):
-            del creator.FitnessMin
-        if hasattr(creator, "Individual"):
-            del creator.Individual
-
-        if self.maximize:
-            creator.create("FitnessMax", base.Fitness, weights=(1.0,))
-            creator.create("Individual", list, fitness=creator.FitnessMax)
-        else:
-            creator.create("FitnessMin", base.Fitness, weights=(-1.0,))
-            creator.create("Individual", list, fitness=creator.FitnessMin)
+        self.Individual = IndividualMax if self.maximize else IndividualMin
 
         if self.use_parallel:
             try:
@@ -219,7 +230,7 @@ class GeneticAlgorithm:
                 print("joblib not available, falling back to sequential execution")
                 self.use_parallel = False
 
-        self.toolbox.register("individual", self.individual_utils.init_individual, creator.Individual)
+        self.toolbox.register("individual", self.individual_utils.init_individual, self.Individual)
         self.toolbox.register("population", tools.initRepeat, list, self.toolbox.individual)
         self.toolbox.register("evaluate", self.evaluator.evaluate_individual)
         self.toolbox.register("clone", copy.deepcopy)
@@ -290,9 +301,9 @@ class GeneticAlgorithm:
         seed_individuals = []
         if include_default and self.estimator_class is not None:
             seed_individuals.append(self.individual_utils.get_default_individual(
-                self.estimator_class, pcls=creator.Individual))
+                self.estimator_class, pcls=self.Individual))
         for params in initial_params or []:
-            seed_individuals.append(self.individual_utils.params_to_individual(params, pcls=creator.Individual))
+            seed_individuals.append(self.individual_utils.params_to_individual(params, pcls=self.Individual))
         return seed_individuals
 
     def _best_of(self, population):
@@ -339,6 +350,7 @@ class GeneticAlgorithm:
                              f"(e.g. 'steady_state'), got {type(algorithm).__name__}")
         random.seed(self.seed)
         np.random.seed(self.seed)
+        self.algorithm_ = algorithm  # instancia usada (estado final, estadísticas como las de MPI)
         bounds = [(hp.min_value, hp.max_value) for hp in self.hyperparam_space.evolvable_hyperparams.values()]
         algorithm.setup(bounds, maximize=self.maximize, seed=self.seed, population_size=population_size,
                         initial_genomes=[list(i) for i in self._seed_individuals(initial_params, include_default)])
@@ -377,7 +389,7 @@ class GeneticAlgorithm:
             else:
                 for gen in range(n_generations + 1):
                     self.tracker.start_progress_file(gen)
-                    population = [creator.Individual(g) for g in algorithm.ask(population_size)]
+                    population = [self.Individual(g) for g in algorithm.ask(population_size)]
                     nevals = self._evaluate_invalid(population, self.toolbox, gen, n_generations)
                     algorithm.tell([list(ind) for ind in population], [ind.fitness.values[0] for ind in population])
                     if record(gen, population, nevals):
@@ -418,7 +430,7 @@ class GeneticAlgorithm:
         try:
             while not stop and (launched < budget or pending):
                 while not stop and launched < budget and len(pending) < capacity:
-                    ind = creator.Individual(algorithm.ask(1)[0])
+                    ind = self.Individual(algorithm.ask(1)[0])
                     launched += 1
                     if tuple(ind) in self.eval_dict:
                         finish(ind, self.eval_dict[tuple(ind)], 0)

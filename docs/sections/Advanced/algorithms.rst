@@ -44,6 +44,10 @@ and are selected with the ``algorithm`` parameter:
      - Generational GA with the variation step in C++/OpenMP (see :doc:`native`)
      - ``n_elites=2``, ``tournsize=3``, ``cxpb=0.5``, ``mutpb=0.8``, ``indpb=0.2``, ``sigma=0.3``, ``n_threads=0``
      - no
+   * - ``"nsga2"``
+     - NSGA-II: fitness (max) and a genome ``cost`` (min); see ``pareto_front()``
+     - ``cost`` (required), ``cxpb=0.9``, ``indpb=0.2``, ``sigma=0.3``
+     - no
    * - ``"random"``
      - Random search (baseline)
      -
@@ -88,6 +92,20 @@ promoted candidate, so the reported best is always a full-fidelity result. It wo
 
 The saving grows with the training cost per row (large datasets, many trees); the price is
 a noisier selection, so check the score on held-out data.
+
+Multi-objective search (NSGA-II)
+--------------------------------
+
+``"nsga2"`` trades the fitness against a cost you compute from the genome (genes follow
+the order of the evolvable hyperparameters), for instance a proxy of the training time:
+
+.. code-block:: python
+
+    names = list(space.evolvable_hyperparams)          # e.g. [..., "n_estimators", "max_depth", ...]
+    cost = lambda g: g[names.index("n_estimators")] * g[names.index("max_depth")]
+    opt = GeneticSearch(..., algorithm="nsga2", algorithm_params={"cost": cost}).fit(X, y)
+    front = opt._optimizer_service.optimizer.genetic_algorithm.algorithm_.pareto_front()
+    # [(genome, fitness, cost), ...] sorted by cost
 
 Surrogate-assisted screening
 ----------------------------

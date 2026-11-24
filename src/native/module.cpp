@@ -1,4 +1,5 @@
-// mloptimizer._native._core: GA operators, metrics and a kNN surrogate with OpenMP.
+// mloptimizer._native._core: GA operators, metrics, a kNN surrogate and (forest.cpp) a
+// histogram random forest, with OpenMP.
 //
 // Arrays cross the boundary without copies (C-contiguous numpy buffers). Every function
 // releases the GIL while it computes, so other Python threads can run meanwhile.
@@ -291,6 +292,8 @@ carray<double> knn_predict(carray<double> X, carray<double> y, carray<double> Q,
 
 }  // namespace
 
+void register_forest(py::module_& m);  // forest.cpp
+
 PYBIND11_MODULE(_core, m) {
     m.doc() = "Native (C++/OpenMP) kernels for mloptimizer";
     m.def("max_threads", &max_threads, "OpenMP threads used when n_threads=0 (1 without OpenMP)");
@@ -306,4 +309,5 @@ PYBIND11_MODULE(_core, m) {
     m.def("mean_error", &mean_error, py::arg("y_true"), py::arg("y_pred"), py::arg("power"), py::arg("n_threads") = 0);
     m.def("knn_predict", &knn_predict, py::arg("X"), py::arg("y"), py::arg("Q"), py::arg("k") = 5,
           py::arg("n_threads") = 0);
+    register_forest(m);
 }
