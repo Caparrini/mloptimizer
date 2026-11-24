@@ -11,7 +11,7 @@ import copy
 from importlib.metadata import entry_points
 
 from .base import SearchAlgorithm
-from .builtin import CMAES, DifferentialEvolution, IslandModel, MuPlusLambda, ParticleSwarm, RandomSearch, SteadyStateGA
+from .builtin import CMAES, DifferentialEvolution, IslandModel, MuPlusLambda, NativeGA, ParticleSwarm, RandomSearch, SteadyStateGA
 
 ENTRY_POINT_GROUP = "mloptimizer.algorithms"
 
@@ -24,6 +24,7 @@ BUILTIN_ALGORITHMS = {
     "steady_state": SteadyStateGA,
     "mu_plus_lambda": MuPlusLambda,
     "islands": IslandModel,
+    "native_ga": NativeGA,
 }
 
 

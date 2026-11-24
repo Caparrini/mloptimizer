@@ -82,7 +82,14 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
         noisier selection. Not compatible with ``async_eval``.
 
     promote_ratio : float in (0, 1], optional (default=1/3)
-        Fraction of candidates promoted to full fidelity when ``fidelity`` is set.
+        Fraction of candidates promoted to full fidelity when ``fidelity`` or ``surrogate``
+        is set.
+
+    surrogate : bool, optional (default=False)
+        Surrogate-assisted screening: candidates are ranked by a kNN regressor (native
+        C++/OpenMP kernel) fitted on the candidates evaluated so far, and only the top
+        ``promote_ratio`` plus a random 10% are trained. Not compatible with ``fidelity``
+        or ``async_eval``.
 
     cv : int, sklearn.model_selection.BaseCrossValidator, or None
         Cross-validation strategy:
@@ -181,7 +188,7 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
                  initial_params=None, include_default=True, verbose=0,
                  n_jobs=None, parallel_granularity="auto",
                  algorithm="ga", algorithm_params=None, async_eval=False,
-                 fidelity=None, promote_ratio=1 / 3):
+                 fidelity=None, promote_ratio=1 / 3, surrogate=False):
         """Initialize the GeneticOptimizer with the necessary components."""
         # Configure logging based on verbose level
         self.verbose = verbose
@@ -204,6 +211,7 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
         self.async_eval = async_eval
         self.fidelity = fidelity
         self.promote_ratio = promote_ratio
+        self.surrogate = surrogate
         self.use_mlflow = use_mlflow
         self.disable_file_output = disable_file_output
 
@@ -433,7 +441,8 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
             algorithm_params=self.algorithm_params,
             async_eval=self.async_eval,
             fidelity=self.fidelity,
-            promote_ratio=self.promote_ratio
+            promote_ratio=self.promote_ratio,
+            surrogate=self.surrogate
         )
 
         # Start timing the optimization
@@ -610,6 +619,7 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
             "async_eval": self.async_eval,
             "fidelity": self.fidelity,
             "promote_ratio": self.promote_ratio,
+            "surrogate": self.surrogate,
             "cv": self.cv,
             "use_mlflow": self.use_mlflow,
             "early_stopping": self.early_stopping,
@@ -689,6 +699,7 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
             'async_eval': self.async_eval,
             'fidelity': self.fidelity,
             'promote_ratio': self.promote_ratio,
+            'surrogate': self.surrogate,
             'cv': self.cv,
             'use_mlflow': self.use_mlflow,
             'early_stopping': self.early_stopping,

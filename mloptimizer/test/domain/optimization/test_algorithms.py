@@ -14,7 +14,7 @@ from mloptimizer.interfaces.api import GeneticSearch
 
 BOUNDS = (-100, 100)
 DIMS = 4
-ASK_TELL = ["random", "de", "cmaes", "pso", "steady_state", "mu_plus_lambda", "islands"]
+ASK_TELL = ["random", "de", "cmaes", "pso", "steady_state", "mu_plus_lambda", "islands", "native_ga"]
 
 
 class Sphere:
@@ -59,7 +59,7 @@ def test_genomes_are_ints_within_bounds(name):
         algo.tell(genomes, [float(-sum(abs(v) for v in g)) for g in genomes])
 
 
-@pytest.mark.parametrize("name", ["de", "cmaes", "pso", "steady_state", "mu_plus_lambda", "islands"])
+@pytest.mark.parametrize("name", ["de", "cmaes", "pso", "steady_state", "mu_plus_lambda", "islands", "native_ga"])
 @pytest.mark.parametrize("maximize", [True, False])
 def test_algorithms_beat_random_search(name, maximize):
     sign = 1 if maximize else -1
@@ -149,7 +149,7 @@ def _search(**kw):
     return gs.fit(X, y)
 
 
-@pytest.mark.parametrize("name", ["de", "cmaes", "pso", "steady_state", "random", "mu_plus_lambda", "islands"])
+@pytest.mark.parametrize("name", ["de", "cmaes", "pso", "steady_state", "random", "mu_plus_lambda", "islands", "native_ga"])
 def test_genetic_search_with_algorithm(name):
     gs = _search(algorithm=name)
     assert len(gs.populations_) == 8 * 5
@@ -192,3 +192,11 @@ def test_islands_ring_migration():
     genomes = algo.ask(4)
     algo.tell(genomes, [100.0, 1.0, 2.0, 3.0])  # el mejor está en la isla 0
     assert 100.0 in algo.islands[1].fit
+
+
+def test_native_ga_same_result_with_python_fallback(monkeypatch):
+    from mloptimizer import _native
+    from mloptimizer._native import _fallback
+    native = list(_run("native_ga", seed=2, gens=5)[2][0])
+    monkeypatch.setattr(_native, "ga_next", _fallback.ga_next)
+    assert list(_run("native_ga", seed=2, gens=5)[2][0]) == native

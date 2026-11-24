@@ -304,3 +304,49 @@ class IslandModel(SearchAlgorithm):
                 worst = int(np.argmin(isl.fit))
                 if f > isl.fit[worst] and list(g) not in isl.pop:
                     isl.pop[worst], isl.fit[worst] = list(g), f
+
+
+class NativeGA(SearchAlgorithm):
+    """
+    Generational GA whose variation step runs in C++ with OpenMP (``mloptimizer._native``).
+
+    Same scheme as ``"ga"`` (elitism, tournament, two-point crossover, Gaussian integer
+    mutation), but each generation is produced by one call to ``_native.ga_next`` over the
+    whole population. Its counter-based RNG gives the same population for any
+    ``n_threads``. Without the compiled extension it uses the bit-identical Python version.
+
+    Parameters
+    ----------
+    n_elites : int, default=2
+    tournsize, cxpb, mutpb, indpb, sigma
+        Selection and variation parameters, as in the original GA.
+    n_threads : int, default=0
+        OpenMP threads for the variation step (0 = OpenMP default).
+    """
+
+    def __init__(self, n_elites=2, tournsize=3, cxpb=0.5, mutpb=0.8, indpb=0.2, sigma=0.3, n_threads=0):
+        self.n_elites, self.tournsize, self.cxpb, self.mutpb = n_elites, tournsize, cxpb, mutpb
+        self.indpb, self.sigma, self.n_threads = indpb, sigma, n_threads
+
+    def setup(self, *args, **kwargs):
+        super().setup(*args, **kwargs)
+        self._seed = int(self.rng.integers(2 ** 63))
+        self._gen = 0
+        self.pop = None
+        return self
+
+    def ask(self, n):
+        from mloptimizer import _native
+        if self.pop is None:
+            return [self._decode(u) for u in self._initial_points(n)]
+        self._gen += 1
+        nxt = _native.ga_next(self.pop, self.fit, self.low.astype(np.int32), self.high.astype(np.int32),
+                              min(self.n_elites, len(self.pop)), self.tournsize, self.cxpb, self.mutpb,
+                              self.indpb, self.sigma, self._seed, self._gen, self.n_threads)
+        if n != len(nxt):
+            raise ValueError(f"NativeGA is generational: ask({n}) must match the population size {len(nxt)}")
+        return nxt.tolist()
+
+    def tell(self, genomes, fitnesses):
+        self.pop = np.asarray(genomes, dtype=np.int32).reshape(len(genomes), self.dim)
+        self.fit = np.array([self._score(f) for f in fitnesses], dtype=float)

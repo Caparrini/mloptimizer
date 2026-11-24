@@ -7,18 +7,35 @@ import warnings
 from sklearn.base import is_regressor, is_classifier
 
 
+def _native_or(sklearn_fn, native_fn, kinds):
+    """sklearn_fn, computed by the C++ kernel when the inputs are 1-D numeric arrays."""
+    from mloptimizer import _native
+    if not _native.AVAILABLE:
+        return sklearn_fn
+
+    def metric(y_true, y_pred):
+        t, p = np.asarray(y_true), np.asarray(y_pred)
+        if t.ndim == p.ndim == 1 and t.dtype.kind in kinds and p.dtype.kind in kinds:
+            return native_fn(t, p)
+        return sklearn_fn(y_true, y_pred)  # etiquetas no numéricas, multisalida, etc.
+    metric.__name__ = sklearn_fn.__name__
+    return metric
+
+
 def _default_classification_metrics():
+    from mloptimizer import _native
     return {
-        "accuracy": accuracy_score,
-        "balanced_accuracy": balanced_accuracy_score
+        "accuracy": _native_or(accuracy_score, _native.accuracy, "biu"),
+        "balanced_accuracy": _native_or(balanced_accuracy_score, _native.balanced_accuracy, "biu")
     }
 
 
 def _default_regression_metrics():
+    from mloptimizer import _native
     return {
-        "mae": mean_absolute_error,
-        "mse": mean_squared_error,
-        "rmse": root_mean_squared_error
+        "mae": _native_or(mean_absolute_error, lambda t, p: _native.mean_error(t, p, 1), "biuf"),
+        "mse": _native_or(mean_squared_error, lambda t, p: _native.mean_error(t, p, 2), "biuf"),
+        "rmse": _native_or(root_mean_squared_error, lambda t, p: _native.mean_error(t, p, 2) ** 0.5, "biuf")
     }
 
 

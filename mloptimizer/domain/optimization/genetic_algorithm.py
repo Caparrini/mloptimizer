@@ -66,7 +66,7 @@ class GeneticAlgorithm:
     def __init__(self, hyperparam_space: HyperparameterSpace = None, tracker: Tracker = None,
                  seed=None, evaluator: Evaluator=None, use_parallel=False, maximize=True,
                  estimator_class=None, n_jobs=None, parallel_granularity="auto",
-                 fidelity=None, promote_ratio=1 / 3):
+                 fidelity=None, promote_ratio=1 / 3, surrogate=False):
         """
         Class to run the genetic algorithm (combined functionality from DeapOptimizer and GeneticAlgorithmRunner)
 
@@ -98,6 +98,12 @@ class GeneticAlgorithm:
             low-fidelity score, capped so it never beats a promoted genome.
         promote_ratio : float in (0, 1], default=1/3
             Fraction of each generation's new genomes promoted to full fidelity.
+        surrogate : bool, default=False
+            Surrogate-assisted screening: instead of a data subsample, new genomes are
+            ranked by a kNN regressor (``mloptimizer._native.knn_predict``) fitted on every
+            genome evaluated so far. Only the top ``promote_ratio`` plus a random 10% are
+            really evaluated. Generations with fewer known genomes than new ones are
+            evaluated in full. Not compatible with ``fidelity``.
         """
         self.hyperparam_space = hyperparam_space
         self.tracker = tracker
@@ -126,11 +132,17 @@ class GeneticAlgorithm:
             n_jobs = -1 if use_parallel else 1
         self.engine = EvaluationEngine(self.evaluator, n_jobs=n_jobs, granularity=parallel_granularity)
         self.low_engine = None
+        self.surrogate = surrogate
+        self.promote_ratio = promote_ratio
+        self._archive = {}  # genoma -> fitness de evaluaciones reales (datos del surrogate)
+        if surrogate and fidelity is not None:
+            raise ValueError("surrogate=True and fidelity cannot be combined")
+        if surrogate and not 0 < promote_ratio <= 1:
+            raise ValueError(f"promote_ratio must be in (0, 1], got {promote_ratio!r}")
         if fidelity is not None:
             if not 0 < fidelity < 1 or not 0 < promote_ratio <= 1:
                 raise ValueError(f"fidelity must be in (0, 1) and promote_ratio in (0, 1], "
                                  f"got {fidelity!r} and {promote_ratio!r}")
-            self.promote_ratio = promote_ratio
             self.low_engine = EvaluationEngine(self._subsampled_evaluator(fidelity), n_jobs=n_jobs,
                                                granularity=parallel_granularity)
 
@@ -320,8 +332,8 @@ class GeneticAlgorithm:
         population, logbook, halloffame
             The last generation (or block of results), the logbook and the hall of fame.
         """
-        if async_eval and self.low_engine is not None:
-            raise ValueError("fidelity (multi-fidelity) needs generation batches; it cannot be used with async_eval=True")
+        if async_eval and (self.low_engine is not None or self.surrogate):
+            raise ValueError("fidelity and surrogate need generation batches; they cannot be used with async_eval=True")
         if async_eval and not algorithm.supports_async:
             raise ValueError(f"async_eval=True requires an algorithm with supports_async=True "
                              f"(e.g. 'steady_state'), got {type(algorithm).__name__}")
@@ -623,8 +635,9 @@ class GeneticAlgorithm:
             key = tuple(ind)
             if key not in self.eval_dict:
                 pending.setdefault(key, ind)
-        if self.low_engine is None:
+        if self.low_engine is None and not (self.surrogate and len(self._archive) >= len(pending)):
             fitnesses = self.engine.evaluate(pending.values())
+            self._archive.update(zip(pending.keys(), (f[0] for f in fitnesses)))
         else:
             fitnesses = self._evaluate_multifidelity(list(pending.values()))
         self.eval_dict.update(zip(pending.keys(), fitnesses))
@@ -636,15 +649,35 @@ class GeneticAlgorithm:
                                               self.individual_utils.individual2dict(ind), fit)
         return len(pending)
 
+    def _surrogate_scores(self, individuals):
+        """kNN prediction of the fitness from the archive, in the normalized genome space."""
+        from mloptimizer import _native
+        bounds = np.array([(hp.min_value, hp.max_value)
+                           for hp in self.hyperparam_space.evolvable_hyperparams.values()], dtype=float)
+        span = np.where(bounds[:, 1] > bounds[:, 0], bounds[:, 1] - bounds[:, 0], 1.0)
+        def norm(genomes):
+            return (np.asarray(genomes, dtype=float).reshape(len(genomes), -1) - bounds[:, 0]) / span
+        return list(_native.knn_predict(norm(list(self._archive)), np.fromiter(self._archive.values(), float),
+                                        norm(individuals), k=5))
+
     def _evaluate_multifidelity(self, individuals):
-        """Evaluate on the subsample, re-evaluate the top ``promote_ratio`` on the full data."""
+        """Screen with the subsample or the surrogate, evaluate the top ``promote_ratio`` on the full data."""
         if not individuals:
             return []
-        low = [f[0] for f in self.low_engine.evaluate(individuals)]
-        order = np.argsort(low)
+        if self.low_engine is not None:
+            low = [f[0] for f in self.low_engine.evaluate(individuals)]
+        else:
+            low = self._surrogate_scores(individuals)
+        order = np.argsort(low, kind="stable")
         n_promote = max(1, int(np.ceil(len(individuals) * self.promote_ratio)))
-        promoted = order[-n_promote:] if self.maximize else order[:n_promote]
+        promoted = list(order[-n_promote:] if self.maximize else order[:n_promote])
+        rest = sorted(set(range(len(individuals))) - set(promoted))
+        if self.surrogate and rest:
+            # Exploración: un 10% al azar para que el surrogate no se quede con su propio sesgo
+            promoted += random.sample(rest, min(len(rest), int(np.ceil(0.1 * len(individuals)))))
+        n_promote = len(promoted)
         full = dict(zip(promoted, self.engine.evaluate([individuals[i] for i in promoted])))
+        self._archive.update((tuple(individuals[i]), f[0]) for i, f in full.items())
         # El rechazado conserva su orden relativo pero nunca supera al peor promovido
         bound = (min if self.maximize else max)(f[0] for f in full.values())
         clip = min if self.maximize else max

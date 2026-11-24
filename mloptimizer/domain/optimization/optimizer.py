@@ -61,7 +61,8 @@ class Optimizer:
                  initial_params: list = None, include_default: bool = False,
                  n_jobs: int = None, parallel_granularity: str = "auto",
                  algorithm="ga", algorithm_params: dict = None, async_eval: bool = False,
-                 fidelity: float = None, promote_ratio: float = 1 / 3):
+                 fidelity: float = None, promote_ratio: float = 1 / 3,
+                 surrogate: bool = False):
         """
         Creates object BaseOptimizer.
 
@@ -113,7 +114,7 @@ class Optimizer:
         async_eval : bool, optional (default=False)
             Asynchronous (steady-state) evaluation without generation barrier. Requires an
             algorithm with ``supports_async`` such as "steady_state".
-        fidelity, promote_ratio : optional
+        fidelity, promote_ratio, surrogate : optional
             Multi-fidelity screening, see :class:`~mloptimizer.domain.optimization.GeneticAlgorithm`.
         """
         from mloptimizer.domain.population import IndividualUtils
@@ -152,6 +153,7 @@ class Optimizer:
         self.async_eval = async_eval
         self.fidelity = fidelity
         self.promote_ratio = promote_ratio
+        self.surrogate = surrogate
         if algorithm == "ga":
             if algorithm_params:
                 raise ValueError("algorithm_params is not used with algorithm='ga'; use the genetic params")
@@ -363,7 +365,8 @@ class Optimizer:
                                                   n_jobs=self.n_jobs,
                                                   parallel_granularity=self.parallel_granularity,
                                                   fidelity=self.fidelity,
-                                                  promote_ratio=self.promote_ratio)
+                                                  promote_ratio=self.promote_ratio,
+                                                  surrogate=self.surrogate)
 
 
         if self.algorithm != "ga":

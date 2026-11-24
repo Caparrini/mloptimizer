@@ -40,6 +40,10 @@ and are selected with the ``algorithm`` parameter:
      - Island model: (μ+λ) subpopulations with ring migration
      - ``n_islands=4``, ``migration_interval=3``, ``n_migrants=1``, ``island_params={}``
      - no
+   * - ``"native_ga"``
+     - Generational GA with the variation step in C++/OpenMP (see :doc:`native`)
+     - ``n_elites=2``, ``tournsize=3``, ``cxpb=0.5``, ``mutpb=0.8``, ``indpb=0.2``, ``sigma=0.3``, ``n_threads=0``
+     - no
    * - ``"random"``
      - Random search (baseline)
      -
@@ -84,6 +88,20 @@ promoted candidate, so the reported best is always a full-fidelity result. It wo
 
 The saving grows with the training cost per row (large datasets, many trees); the price is
 a noisier selection, so check the score on held-out data.
+
+Surrogate-assisted screening
+----------------------------
+
+With ``surrogate=True`` the screening uses no data at all: a kNN regressor (native kernel,
+inverse-distance weighting over the 5 nearest genomes in the normalized space) fitted on
+every candidate already evaluated predicts the fitness of the new ones. The top
+``promote_ratio`` plus a random 10% (exploration, so the surrogate does not only confirm
+its own bias) are trained; the rest keep the capped prediction. The first generation is
+always evaluated in full. Not compatible with ``fidelity`` or ``async_eval``.
+
+.. code-block:: python
+
+    opt = GeneticSearch(..., surrogate=True, promote_ratio=1/3, n_jobs=-1)
 
 Writing your own algorithm
 --------------------------
