@@ -1,8 +1,9 @@
 """Calidad frente a tiempo de los algoritmos de búsqueda, con varias semillas.
 
 Cada configuración corre en su propio subproceso (afinidad por núcleo físico, como bench_search).
-Sufijos: "+async" (evaluación asíncrona, p. ej. "steady_state+async") y "+mf" (multi-fidelidad
-con --fidelity y --promote-ratio, p. ej. "de+mf"). Con --holdout > 0 se reserva esa fracción
+Sufijos: "+async" (evaluación asíncrona, p. ej. "steady_state+async"), "+mf" (multi-fidelidad
+con --fidelity y --promote-ratio, p. ej. "de+mf") y "+sur" (screening con surrogate kNN nativo
+y --promote-ratio, p. ej. "ga+sur"). Con --holdout > 0 se reserva esa fracción
 estratificada y se reporta el accuracy del mejor modelo en ella (test_score): sirve para comparar
 la calidad real, ya que la fitness de CV con multi-fidelidad la eligió una selección más ruidosa.
 
@@ -47,6 +48,7 @@ def run_single(cfg):
                        cv=cfg["cv"], seed=cfg["seed"], generations=cfg["gens"], population_size=cfg["pop"],
                        n_jobs=cfg["cpus"], algorithm=name, async_eval=(mode == "async"),
                        fidelity=cfg["fidelity"] if mode == "mf" else None, promote_ratio=cfg["promote_ratio"],
+                       surrogate=(mode == "sur"),
                        disable_file_output=True, verbose=0)
     t0 = time.perf_counter()
     gs.fit(X, y)
