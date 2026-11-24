@@ -20,7 +20,8 @@ class OptimizerService:
                  patience: int = 5, min_delta: float = 0.01,
                  initial_params: list = None, include_default: bool = False,
                  n_jobs: int = None, parallel_granularity: str = "auto",
-                 algorithm="ga", algorithm_params: dict = None, async_eval: bool = False):
+                 algorithm="ga", algorithm_params: dict = None, async_eval: bool = False,
+                 fidelity: float = None, promote_ratio: float = 1 / 3):
         """
         Initialize the OptimizerService.
 
@@ -62,6 +63,8 @@ class OptimizerService:
             Keyword arguments for the algorithm class.
         async_eval : bool, optional (default=False)
             Asynchronous (steady-state) evaluation; needs an algorithm with ``supports_async``.
+        fidelity, promote_ratio : optional
+            Multi-fidelity screening, see :class:`~mloptimizer.interfaces.api.GeneticSearch`.
         """
         self.estimator_class = estimator_class
         self.n_jobs = n_jobs
@@ -69,6 +72,8 @@ class OptimizerService:
         self.algorithm = algorithm
         self.algorithm_params = algorithm_params
         self.async_eval = async_eval
+        self.fidelity = fidelity
+        self.promote_ratio = promote_ratio
         self.hyperparam_space = hyperparam_space
         self.genetic_params = genetic_params
         self.eval_function = eval_function
@@ -138,7 +143,9 @@ class OptimizerService:
             parallel_granularity=self.parallel_granularity,
             algorithm=self.algorithm,
             algorithm_params=self.algorithm_params,
-            async_eval=self.async_eval
+            async_eval=self.async_eval,
+            fidelity=self.fidelity,
+            promote_ratio=self.promote_ratio
         )
 
         # Run the genetic algorithm-based optimization and return the best model

@@ -14,7 +14,7 @@ from mloptimizer.interfaces.api import GeneticSearch
 
 BOUNDS = (-100, 100)
 DIMS = 4
-ASK_TELL = ["random", "de", "cmaes", "pso", "steady_state"]
+ASK_TELL = ["random", "de", "cmaes", "pso", "steady_state", "mu_plus_lambda", "islands"]
 
 
 class Sphere:
@@ -59,7 +59,7 @@ def test_genomes_are_ints_within_bounds(name):
         algo.tell(genomes, [float(-sum(abs(v) for v in g)) for g in genomes])
 
 
-@pytest.mark.parametrize("name", ["de", "cmaes", "pso", "steady_state"])
+@pytest.mark.parametrize("name", ["de", "cmaes", "pso", "steady_state", "mu_plus_lambda", "islands"])
 @pytest.mark.parametrize("maximize", [True, False])
 def test_algorithms_beat_random_search(name, maximize):
     sign = 1 if maximize else -1
@@ -149,7 +149,7 @@ def _search(**kw):
     return gs.fit(X, y)
 
 
-@pytest.mark.parametrize("name", ["de", "cmaes", "pso", "steady_state", "random"])
+@pytest.mark.parametrize("name", ["de", "cmaes", "pso", "steady_state", "random", "mu_plus_lambda", "islands"])
 def test_genetic_search_with_algorithm(name):
     gs = _search(algorithm=name)
     assert len(gs.populations_) == 8 * 5
@@ -176,3 +176,19 @@ def test_genetic_search_algorithm_params_are_sklearn_params():
                        algorithm_params={"F": 0.5}, async_eval=False)
     cloned = clone(gs)
     assert cloned.algorithm == "de" and cloned.algorithm_params == {"F": 0.5}
+
+
+def test_comma_selection_keeps_only_children():
+    algo = algs.make_algorithm("mu_plus_lambda", {"comma": True}).setup([BOUNDS] * DIMS, seed=0, population_size=4)
+    algo.tell(algo.ask(4), [10.0, 9.0, 8.0, 7.0])
+    children = algo.ask(4)
+    algo.tell(children, [1.0, 2.0, 3.0, 4.0])
+    assert sorted(algo.fit) == [1.0, 2.0, 3.0, 4.0]
+
+
+def test_islands_ring_migration():
+    algo = algs.make_algorithm("islands", {"n_islands": 2, "migration_interval": 1}).setup(
+        [BOUNDS] * DIMS, seed=0, population_size=4)
+    genomes = algo.ask(4)
+    algo.tell(genomes, [100.0, 1.0, 2.0, 3.0])  # el mejor está en la isla 0
+    assert 100.0 in algo.islands[1].fit

@@ -60,7 +60,8 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
     algorithm : str, SearchAlgorithm subclass or instance, optional (default="ga")
         Search algorithm. "ga" is the original generational genetic algorithm (uses
         cxpb, mutpb, tournsize, indpb, n_elites). Built-in ask/tell alternatives:
-        "random", "de" (Differential Evolution), "cmaes", "pso", "steady_state".
+        "random", "de" (Differential Evolution), "cmaes", "pso", "steady_state",
+        "mu_plus_lambda" ((μ+λ) / (μ,λ)) and "islands" (island model).
         Third-party algorithms registered under the ``mloptimizer.algorithms`` entry
         point group can be used by name. See
         :mod:`mloptimizer.domain.optimization.algorithms`.
@@ -73,6 +74,15 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
         worker finishes, with no generation barrier. Needs an algorithm that supports it
         ("steady_state" or "random"). Results then depend on completion order, so they are
         only reproducible with ``n_jobs=1``.
+
+    fidelity : float in (0, 1) or None, optional (default=None)
+        Multi-fidelity screening: each generation's new candidates are first evaluated on
+        this fraction of the rows and only the best ``promote_ratio`` are evaluated on the
+        full data (one successive-halving rung). Cuts evaluation time at the cost of
+        noisier selection. Not compatible with ``async_eval``.
+
+    promote_ratio : float in (0, 1], optional (default=1/3)
+        Fraction of candidates promoted to full fidelity when ``fidelity`` is set.
 
     cv : int, sklearn.model_selection.BaseCrossValidator, or None
         Cross-validation strategy:
@@ -170,7 +180,8 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
                  n_elites=3, tournsize=3, indpb=0.2,
                  initial_params=None, include_default=True, verbose=0,
                  n_jobs=None, parallel_granularity="auto",
-                 algorithm="ga", algorithm_params=None, async_eval=False):
+                 algorithm="ga", algorithm_params=None, async_eval=False,
+                 fidelity=None, promote_ratio=1 / 3):
         """Initialize the GeneticOptimizer with the necessary components."""
         # Configure logging based on verbose level
         self.verbose = verbose
@@ -191,6 +202,8 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
         self.algorithm = algorithm
         self.algorithm_params = algorithm_params
         self.async_eval = async_eval
+        self.fidelity = fidelity
+        self.promote_ratio = promote_ratio
         self.use_mlflow = use_mlflow
         self.disable_file_output = disable_file_output
 
@@ -418,7 +431,9 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
             parallel_granularity=self.parallel_granularity,
             algorithm=self.algorithm,
             algorithm_params=self.algorithm_params,
-            async_eval=self.async_eval
+            async_eval=self.async_eval,
+            fidelity=self.fidelity,
+            promote_ratio=self.promote_ratio
         )
 
         # Start timing the optimization
@@ -593,6 +608,8 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
             "algorithm": self.algorithm,
             "algorithm_params": self.algorithm_params,
             "async_eval": self.async_eval,
+            "fidelity": self.fidelity,
+            "promote_ratio": self.promote_ratio,
             "cv": self.cv,
             "use_mlflow": self.use_mlflow,
             "early_stopping": self.early_stopping,
@@ -670,6 +687,8 @@ class GeneticSearch(MetaEstimatorMixin, BaseEstimator):
             'algorithm': self.algorithm,
             'algorithm_params': self.algorithm_params,
             'async_eval': self.async_eval,
+            'fidelity': self.fidelity,
+            'promote_ratio': self.promote_ratio,
             'cv': self.cv,
             'use_mlflow': self.use_mlflow,
             'early_stopping': self.early_stopping,

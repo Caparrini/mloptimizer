@@ -1,4 +1,4 @@
-"""Built-in ask/tell algorithms: random search, DE, CMA-ES, PSO and steady-state GA."""
+"""Built-in ask/tell algorithms: random search, DE, CMA-ES, PSO, steady-state GA, (μ+λ) and islands."""
 import numpy as np
 from deap import base, cma
 
@@ -207,3 +207,100 @@ class SteadyStateGA(SearchAlgorithm):
                 worst = int(np.argmin(self.fit))
                 if s > self.fit[worst]:
                     self.pop[worst], self.fit[worst] = list(g), s
+
+
+class MuPlusLambda(SteadyStateGA):
+    """
+    Generational (μ+λ) or (μ,λ) evolution strategy with the steady-state GA operators.
+
+    Each generation creates λ children (the number of genomes asked) from the μ parents
+    (``population_size``). With ``comma=False`` the next μ parents are the best of parents
+    and children; with ``comma=True`` only the children compete (needs λ >= μ).
+
+    Parameters
+    ----------
+    comma : bool, default=False
+        Use (μ,λ) instead of (μ+λ) selection.
+    tournsize, cxpb, indpb, sigma
+        As in :class:`SteadyStateGA`.
+    """
+
+    supports_async = False
+
+    def __init__(self, comma=False, tournsize=3, cxpb=0.5, indpb=0.2, sigma=0.3):
+        super().__init__(tournsize, cxpb, indpb, sigma)
+        self.comma = comma
+
+    def ask(self, n):
+        if not self.pop:
+            return [self._decode(u) for u in self._initial_points(n)]
+        return [self._child() for _ in range(n)]
+
+    def tell(self, genomes, fitnesses):
+        children = [(list(g), self._score(f)) for g, f in zip(genomes, fitnesses)]
+        pool = children if (self.comma and self.pop) else list(zip(self.pop, self.fit)) + children
+        pool.sort(key=lambda gf: gf[1], reverse=True)
+        best = pool[:self.population_size]
+        self.pop, self.fit = [g for g, _ in best], [f for _, f in best]
+
+
+class IslandModel(SearchAlgorithm):
+    """
+    Island model: independent (μ+λ) subpopulations with ring migration.
+
+    The genomes asked each generation are split evenly among the islands. Every
+    ``migration_interval`` generations, the best ``n_migrants`` of each island replace
+    the worst of the next one (ring topology). Islands keep diversity longer than a
+    single population and are the basis for distributed (multi-node) runs.
+
+    Parameters
+    ----------
+    n_islands : int, default=4
+    migration_interval : int, default=3
+        Generations between migrations.
+    n_migrants : int, default=1
+    island_params : dict, optional
+        Keyword arguments for each :class:`MuPlusLambda` island.
+    """
+
+    def __init__(self, n_islands=4, migration_interval=3, n_migrants=1, island_params=None):
+        self.n_islands, self.migration_interval, self.n_migrants = n_islands, migration_interval, n_migrants
+        self.island_params = dict(island_params or {})
+
+    def setup(self, bounds, maximize=True, seed=None, population_size=20, initial_genomes=None):
+        super().setup(bounds, maximize, seed, population_size, initial_genomes)
+        if population_size < self.n_islands:
+            raise ValueError(f"population_size ({population_size}) must be >= n_islands ({self.n_islands})")
+        sizes = np.diff(np.linspace(0, population_size, self.n_islands + 1).astype(int))
+        seeds = self.rng.integers(2 ** 32, size=self.n_islands)
+        genomes = self.initial_genomes
+        self.islands = [MuPlusLambda(**self.island_params).setup(
+            bounds, maximize, int(s), int(size), genomes[k::self.n_islands])
+            for k, (s, size) in enumerate(zip(seeds, sizes))]
+        self.generation = 0
+        return self
+
+    def _split(self, n):
+        return np.diff(np.linspace(0, n, self.n_islands + 1).astype(int))
+
+    def ask(self, n):
+        return [g for isl, k in zip(self.islands, self._split(n)) for g in isl.ask(int(k))]
+
+    def tell(self, genomes, fitnesses):
+        start = 0
+        for isl, k in zip(self.islands, self._split(len(genomes))):
+            isl.tell(genomes[start:start + k], fitnesses[start:start + k])
+            start += k
+        self.generation += 1
+        if self.generation % self.migration_interval == 0:
+            self._migrate()
+
+    def _migrate(self):
+        # Se copian todos los emigrantes antes de insertar para que la migración sea simultánea
+        emigrants = [sorted(zip(isl.fit, isl.pop), key=lambda fg: fg[0], reverse=True)[:self.n_migrants]
+                     for isl in self.islands]
+        for k, isl in enumerate(self.islands):
+            for f, g in emigrants[k - 1]:  # anillo: la isla k recibe de la k-1
+                worst = int(np.argmin(isl.fit))
+                if f > isl.fit[worst] and list(g) not in isl.pop:
+                    isl.pop[worst], isl.fit[worst] = list(g), f

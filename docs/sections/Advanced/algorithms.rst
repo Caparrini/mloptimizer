@@ -32,6 +32,14 @@ and are selected with the ``algorithm`` parameter:
      - Steady-state GA (each result replaces the worst individual)
      - ``tournsize=3``, ``cxpb=0.5``, ``indpb=0.2``, ``sigma=0.3``
      - yes
+   * - ``"mu_plus_lambda"``
+     - (μ+λ) evolution strategy, or (μ,λ) with ``comma=True``
+     - ``comma=False`` plus the ``"steady_state"`` operators
+     - no
+   * - ``"islands"``
+     - Island model: (μ+λ) subpopulations with ring migration
+     - ``n_islands=4``, ``migration_interval=3``, ``n_migrants=1``, ``island_params={}``
+     - no
    * - ``"random"``
      - Random search (baseline)
      -
@@ -59,6 +67,23 @@ between candidates (e.g. ``n_estimators`` from 5 to 250). Each block of
 .. code-block:: python
 
     opt = GeneticSearch(..., algorithm="steady_state", async_eval=True, n_jobs=-1)
+
+Multi-fidelity evaluation
+-------------------------
+
+With ``fidelity=f`` (``0 < f < 1``) each generation's new candidates are first evaluated
+on a fixed (stratified) fraction ``f`` of the rows, and only the best ``promote_ratio``
+(default 1/3) are evaluated on the full data: one rung of successive halving per
+generation. The others keep their low-fidelity score, capped so that it never beats a
+promoted candidate, so the reported best is always a full-fidelity result. It works with
+``"ga"`` and every ask/tell algorithm, but not with ``async_eval``.
+
+.. code-block:: python
+
+    opt = GeneticSearch(..., fidelity=0.25, promote_ratio=1/3, n_jobs=-1)
+
+The saving grows with the training cost per row (large datasets, many trees); the price is
+a noisier selection, so check the score on held-out data.
 
 Writing your own algorithm
 --------------------------

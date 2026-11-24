@@ -7,6 +7,7 @@ from concurrent.futures import FIRST_COMPLETED, wait
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.base import is_classifier
 from deap import creator, base, tools, algorithms
 from deap.algorithms import eaSimple, varAnd
 
@@ -64,7 +65,8 @@ def mutGaussianInt(individual, low, up, indpb, sigma=0.3):
 class GeneticAlgorithm:
     def __init__(self, hyperparam_space: HyperparameterSpace = None, tracker: Tracker = None,
                  seed=None, evaluator: Evaluator=None, use_parallel=False, maximize=True,
-                 estimator_class=None, n_jobs=None, parallel_granularity="auto"):
+                 estimator_class=None, n_jobs=None, parallel_granularity="auto",
+                 fidelity=None, promote_ratio=1 / 3):
         """
         Class to run the genetic algorithm (combined functionality from DeapOptimizer and GeneticAlgorithmRunner)
 
@@ -89,6 +91,13 @@ class GeneticAlgorithm:
             all CPUs if use_parallel else sequential.
         parallel_granularity : {"auto", "fold", "individual"}
             Parallel task unit, see :class:`~mloptimizer.infrastructure.execution.EvaluationEngine`.
+        fidelity : float in (0, 1), optional
+            Multi-fidelity screening (one successive-halving rung per generation): new genomes
+            are first evaluated on this fraction of the rows, and only the best
+            ``promote_ratio`` of them are evaluated on the full data. The rest get their
+            low-fidelity score, capped so it never beats a promoted genome.
+        promote_ratio : float in (0, 1], default=1/3
+            Fraction of each generation's new genomes promoted to full fidelity.
         """
         self.hyperparam_space = hyperparam_space
         self.tracker = tracker
@@ -116,9 +125,28 @@ class GeneticAlgorithm:
         if n_jobs is None:
             n_jobs = -1 if use_parallel else 1
         self.engine = EvaluationEngine(self.evaluator, n_jobs=n_jobs, granularity=parallel_granularity)
+        self.low_engine = None
+        if fidelity is not None:
+            if not 0 < fidelity < 1 or not 0 < promote_ratio <= 1:
+                raise ValueError(f"fidelity must be in (0, 1) and promote_ratio in (0, 1], "
+                                 f"got {fidelity!r} and {promote_ratio!r}")
+            self.promote_ratio = promote_ratio
+            self.low_engine = EvaluationEngine(self._subsampled_evaluator(fidelity), n_jobs=n_jobs,
+                                               granularity=parallel_granularity)
 
         self.generations_run_ = 0
         self.stopped_early_ = False
+
+    def _subsampled_evaluator(self, fidelity):
+        """Copy of the evaluator on a fixed (stratified for classifiers) subsample of the rows."""
+        from sklearn.model_selection import train_test_split
+        ev = copy.copy(self.evaluator)
+        idx = np.arange(len(ev.labels))
+        stratify = ev.labels if is_classifier(ev.estimator_class) else None
+        idx, _ = train_test_split(idx, train_size=fidelity, stratify=stratify, random_state=self.seed)
+        ev.features, ev.labels = ev.features[idx], ev.labels[idx]
+        ev.tracker = None  # solo se registran las evaluaciones con fidelidad completa
+        return ev
 
     def setup(self):
         """
@@ -292,6 +320,8 @@ class GeneticAlgorithm:
         population, logbook, halloffame
             The last generation (or block of results), the logbook and the hall of fame.
         """
+        if async_eval and self.low_engine is not None:
+            raise ValueError("fidelity (multi-fidelity) needs generation batches; it cannot be used with async_eval=True")
         if async_eval and not algorithm.supports_async:
             raise ValueError(f"async_eval=True requires an algorithm with supports_async=True "
                              f"(e.g. 'steady_state'), got {type(algorithm).__name__}")
@@ -342,6 +372,8 @@ class GeneticAlgorithm:
                         break
         finally:
             self.engine.close()
+            if self.low_engine is not None:
+                self.low_engine.close()
 
         if not self.stopped_early_:
             self.generations_run_ = n_generations
@@ -472,6 +504,8 @@ class GeneticAlgorithm:
                                                              n_elites=n_elites)
         finally:
             self.engine.close()
+            if self.low_engine is not None:
+                self.low_engine.close()
         self.logbook = logbook
         self._log_and_visualize_results(logbook)
 
@@ -589,7 +623,10 @@ class GeneticAlgorithm:
             key = tuple(ind)
             if key not in self.eval_dict:
                 pending.setdefault(key, ind)
-        fitnesses = self.engine.evaluate(pending.values())
+        if self.low_engine is None:
+            fitnesses = self.engine.evaluate(pending.values())
+        else:
+            fitnesses = self._evaluate_multifidelity(list(pending.values()))
         self.eval_dict.update(zip(pending.keys(), fitnesses))
 
         for c, ind in enumerate(invalid_ind, start=1):
@@ -598,6 +635,21 @@ class GeneticAlgorithm:
             self.tracker.append_progress_file(gen, ngen, c, len(invalid_ind),
                                               self.individual_utils.individual2dict(ind), fit)
         return len(pending)
+
+    def _evaluate_multifidelity(self, individuals):
+        """Evaluate on the subsample, re-evaluate the top ``promote_ratio`` on the full data."""
+        if not individuals:
+            return []
+        low = [f[0] for f in self.low_engine.evaluate(individuals)]
+        order = np.argsort(low)
+        n_promote = max(1, int(np.ceil(len(individuals) * self.promote_ratio)))
+        promoted = order[-n_promote:] if self.maximize else order[:n_promote]
+        full = dict(zip(promoted, self.engine.evaluate([individuals[i] for i in promoted])))
+        # El rechazado conserva su orden relativo pero nunca supera al peor promovido
+        bound = (min if self.maximize else max)(f[0] for f in full.values())
+        clip = min if self.maximize else max
+        self.n_full_evals_ = getattr(self, "n_full_evals_", 0) + n_promote
+        return [full[i] if i in full else (clip(low[i], bound),) for i in range(len(individuals))]
 
     def population_2_df(self):
         """

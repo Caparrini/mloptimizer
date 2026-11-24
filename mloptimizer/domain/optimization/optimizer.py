@@ -60,7 +60,8 @@ class Optimizer:
                  early_stopping: bool = False, patience: int = 5, min_delta: float = 0.01,
                  initial_params: list = None, include_default: bool = False,
                  n_jobs: int = None, parallel_granularity: str = "auto",
-                 algorithm="ga", algorithm_params: dict = None, async_eval: bool = False):
+                 algorithm="ga", algorithm_params: dict = None, async_eval: bool = False,
+                 fidelity: float = None, promote_ratio: float = 1 / 3):
         """
         Creates object BaseOptimizer.
 
@@ -112,6 +113,8 @@ class Optimizer:
         async_eval : bool, optional (default=False)
             Asynchronous (steady-state) evaluation without generation barrier. Requires an
             algorithm with ``supports_async`` such as "steady_state".
+        fidelity, promote_ratio : optional
+            Multi-fidelity screening, see :class:`~mloptimizer.domain.optimization.GeneticAlgorithm`.
         """
         from mloptimizer.domain.population import IndividualUtils
         # Model class
@@ -147,6 +150,8 @@ class Optimizer:
         self.algorithm = algorithm
         self.algorithm_params = algorithm_params
         self.async_eval = async_eval
+        self.fidelity = fidelity
+        self.promote_ratio = promote_ratio
         if algorithm == "ga":
             if algorithm_params:
                 raise ValueError("algorithm_params is not used with algorithm='ga'; use the genetic params")
@@ -356,7 +361,9 @@ class Optimizer:
                                                   maximize=is_classifier(self.estimator_class),
                                                   estimator_class=self.estimator_class,
                                                   n_jobs=self.n_jobs,
-                                                  parallel_granularity=self.parallel_granularity)
+                                                  parallel_granularity=self.parallel_granularity,
+                                                  fidelity=self.fidelity,
+                                                  promote_ratio=self.promote_ratio)
 
 
         if self.algorithm != "ga":
