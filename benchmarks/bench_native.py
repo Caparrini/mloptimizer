@@ -7,6 +7,8 @@ Partes (cada medida corre en su propio subproceso, fijado a los p primeros núcl
           Comprueba que la población nativa es idéntica con cualquier p.
 - metrics: accuracy y MSE, nativo (1 y p hilos) frente a sklearn.
 - knn:    predicción kNN del surrogate, nativo frente a numpy.
+- forest: entrenamiento de HistRandomForestClassifier con p hilos frente a
+          sklearn.RandomForestClassifier(n_jobs=p), con accuracy en un 25% reservado.
 
     python benchmarks/bench_native.py --parts ga metrics knn --threads 1 2 4 6 8 12 \\
         --out-dir benchmarks/results/phase4
@@ -109,6 +111,22 @@ def run_single(cfg):
         X, y, Q = rng.random((cfg["n"], 10)), rng.random(cfg["n"]), rng.random((1000, 10))
         fn = (lambda: core.knn_predict(X, y, Q, 5, t)) if impl == "native" else (lambda: py.knn_predict(X, y, Q, 5))
         out["ms"] = 1000 * _best_time(fn)
+    elif part == "forest":
+        from sklearn.datasets import make_classification
+        from sklearn.ensemble import RandomForestClassifier
+        from sklearn.model_selection import train_test_split
+        from mloptimizer.domain.model import HistRandomForestClassifier
+        X, y = make_classification(n_samples=cfg["n"], n_features=20, n_informative=10, random_state=0)
+        Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.25, random_state=0, stratify=y)
+        model = (HistRandomForestClassifier(n_estimators=100, random_state=0, n_jobs=t) if impl == "native"
+                 else RandomForestClassifier(n_estimators=100, random_state=0, n_jobs=t))
+        fit_times = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            model.fit(Xtr, ytr)
+            fit_times.append(time.perf_counter() - t0)
+        out["fit_s"] = min(fit_times)
+        out["accuracy"] = float(model.score(Xte, yte))
     print(json.dumps(out))
 
 
@@ -129,16 +147,21 @@ def configs(args):
         for n in args.knn_sizes:
             for impl, t in [("native", 1), ("native", tmax), ("numpy", 1)]:
                 yield {"part": "knn", "impl": impl, "n": n, "cpus": t}
+    if "forest" in args.parts:
+        for n in args.forest_sizes:
+            for impl, t in itertools.product(["native", "sklearn"], args.threads):
+                yield {"part": "forest", "impl": impl, "n": n, "cpus": t}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--single", help=argparse.SUPPRESS)
-    ap.add_argument("--parts", nargs="+", default=["ga", "metrics", "knn"], choices=["ga", "metrics", "knn"])
+    ap.add_argument("--parts", nargs="+", default=["ga", "metrics", "knn"], choices=["ga", "metrics", "knn", "forest"])
     ap.add_argument("--threads", type=int, nargs="+", default=[1, 2, 4, 6, 8, 12])
     ap.add_argument("--ga-sizes", type=int, nargs="+", default=[100, 1000, 10000, 100000])
     ap.add_argument("--metric-sizes", type=int, nargs="+", default=[1000, 100000, 10000000])
     ap.add_argument("--knn-sizes", type=int, nargs="+", default=[1000, 10000])
+    ap.add_argument("--forest-sizes", type=int, nargs="+", default=[10000, 100000])
     ap.add_argument("--out-dir", default="benchmarks/results/phase4")
     args = ap.parse_args()
     if args.single:
@@ -177,6 +200,17 @@ def main():
         print("\nFrente a DEAP y Python puro (ms):")
         print(base.round(3).to_string())
         print("\nPoblación idéntica a la de 1 hilo:", bool(df[df.impl == "native"].identical_to_1_thread.all()))
+    if "forest" in rows:
+        df = pd.DataFrame(rows["forest"])
+        fit = df.pivot(index=["n", "impl"], columns="cpus", values="fit_s")
+        print("\nBosque, segundos de entrenamiento (100 árboles) por nº de hilos:")
+        print(fit.round(3).to_string())
+        print("\nSpeedup S(p) por implementación:")
+        print(fit.rdiv(fit[1], axis=0).round(2).to_string())
+        print("\nsklearn / nativo con los mismos hilos:")
+        print((fit.xs("sklearn", level="impl") / fit.xs("native", level="impl")).round(2).to_string())
+        print("\nAccuracy en test:")
+        print(df.pivot_table(index="n", columns="impl", values="accuracy").round(4).to_string())
     for part in ("metrics", "knn"):
         if part in rows:
             df = pd.DataFrame(rows[part])

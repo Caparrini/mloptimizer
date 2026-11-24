@@ -20,6 +20,7 @@ ESTIMATORS = {
     "tree": ("sklearn.tree", "DecisionTreeClassifier"),
     "rf": ("sklearn.ensemble", "RandomForestClassifier"),
     "xgb": ("xgboost", "XGBClassifier"),
+    "hrf": ("mloptimizer.domain.model", "HistRandomForestClassifier"),  # Fase 4d, nativo
 }
 
 
