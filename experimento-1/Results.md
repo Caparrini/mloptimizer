@@ -9,7 +9,7 @@ optimización bayesiana sobre el dataset Breast Cancer Wisconsin. Este experimen
 1. **reproduce** esa comparación con el mismo protocolo, y
 2. **mide el efecto de las modificaciones de este fork** al ejecutar la misma búsqueda con la librería
    original (commit `3e460da`, la última versión upstream antes de este trabajo) y con la librería
-   modificada (commit `0b2fbde`, rama `perf/fase-0-1`).
+   modificada (commit `c714f5e`, rama `perf/fase-0-1`).
 
 Las preguntas son tres: (a) si la versión mejorada consigue la misma calidad de modelo; (b) si lo hace
 con menos coste (tiempo y entrenamientos); y (c) si las conclusiones del artículo se mantienen al
